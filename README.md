@@ -16,3 +16,8 @@ If the toolchain package is private, grant the userspace-base repository
 Actions read access in the package settings. Local builds also need registry
 read access. The Dockerfile defaults to the locally built
 `gcc-standalone:i686-elf` image if `TOOLCHAIN_IMAGE` is not set.
+
+The workflow publishes `ghcr.io/undos-project/userspace-base`: default-branch
+pushes publish the branch tag and `latest`; tag pushes publish the matching
+tag. Pull requests and manual runs build the image without publishing it.
+Grant consuming repositories Actions read access if the package is private.
