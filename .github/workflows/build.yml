@@ -1,0 +1,30 @@
+name: Build userspace SDK
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: workspace/userspace-base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UnDOS-Project/abi
+          path: workspace/undos-abi
+          persist-credentials: false
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and check SDK image
+        run: >-
+          docker build --pull
+          --build-arg TOOLCHAIN_IMAGE=ghcr.io/undos-project/toolchain:latest
+          -t undos-sdk:ci -f workspace/userspace-base/Dockerfile workspace

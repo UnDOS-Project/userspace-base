@@ -1,0 +1,18 @@
+# UnDOS userspace base
+
+This project contains the application SDK, CRT, GUI and audio libraries.
+Its Dockerfile builds and checks an SDK image for i386 UnDOS applications.
+
+The build requires a sibling `undos-abi/` directory, checked out from
+`UnDOS-Project/abi`. From the parent directory, run:
+
+```sh
+docker build --pull --build-arg TOOLCHAIN_IMAGE=ghcr.io/undos-project/toolchain:latest \
+  -t undos-sdk:ci -f userspace-base/Dockerfile .
+```
+
+GitHub Actions checks out the public ABI without a separate dependency token.
+If the toolchain package is private, grant the userspace-base repository
+Actions read access in the package settings. Local builds also need registry
+read access. The Dockerfile defaults to the locally built
+`gcc-standalone:i686-elf` image if `TOOLCHAIN_IMAGE` is not set.
