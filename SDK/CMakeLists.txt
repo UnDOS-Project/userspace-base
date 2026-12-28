@@ -1,8 +1,13 @@
 cmake_minimum_required(VERSION 3.27)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+include(../cmake/Dependencies.cmake)
+if (NOT CMAKE_TOOLCHAIN_FILE)
+    set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/UnDOS-toolchain.cmake"
+            CACHE FILEPATH "SDK cross-toolchain")
+endif ()
 project(UnDOSSDK VERSION 0.0.1 LANGUAGES C CXX ASM)
 include(../cmake/Project.cmake)
-add_subdirectory(../../undos-abi ABI)
+add_subdirectory("${UNDOS_ABI_SOURCE_DIR}" ABI)
 add_subdirectory(../CRT CRT)
 add_subdirectory(GUI)
 add_subdirectory(Audio)
@@ -37,7 +42,7 @@ set_target_properties(undoscrt undosgui undos_font_resource PROPERTIES
     CXX_VISIBILITY_PRESET default C_VISIBILITY_PRESET default)
 
 add_library(undos_sdk_crt0 OBJECT ../CRT/start.S)
-add_library(undos_sdk_note OBJECT ../../undos-abi/abi_note.S)
+add_library(undos_sdk_note OBJECT "${UNDOS_ABI_SOURCE_DIR}/abi_note.S")
 add_library(undos_sdk_dso OBJECT dso.cpp)
 target_compile_options(undos_sdk_dso PRIVATE -march=i386 -m32 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector)
 set_target_properties(undos_sdk_dso PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -49,7 +54,7 @@ install(FILES $<TARGET_OBJECTS:undos_sdk_note> DESTINATION ${UNDOS_SDK_LIB}
     RENAME undos-abi-note.o COMPONENT SDK)
 install(FILES $<TARGET_OBJECTS:undos_sdk_dso> DESTINATION ${UNDOS_SDK_LIB}
     RENAME undos-dso.o COMPONENT SDK)
-install(DIRECTORY ../../undos-abi/include/undos
+install(DIRECTORY "${UNDOS_ABI_SOURCE_DIR}/include/undos"
     DESTINATION ${UNDOS_SDK_INCLUDE} COMPONENT SDK
     FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
     PATTERN "abi_note.hpp" EXCLUDE PATTERN "syscalls" EXCLUDE)

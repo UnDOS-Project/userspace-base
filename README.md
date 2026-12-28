@@ -3,6 +3,9 @@
 This project contains the application SDK, CRT, GUI and audio libraries.
 Its Dockerfile builds and checks an SDK image for i386 UnDOS applications.
 
+For standalone CMake development, use the [CLion Docker presets](Docs/CLion.md).
+CMake downloads a pinned ABI when the sibling checkout is absent.
+
 The build requires a sibling `undos-abi/` directory, checked out from
 `UnDOS-Project/abi`. From the parent directory, run:
 

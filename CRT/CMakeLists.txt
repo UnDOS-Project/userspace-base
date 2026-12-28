@@ -2,9 +2,14 @@ cmake_minimum_required(VERSION 3.27)
 
 if (NOT TARGET KernelUserlandShared)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    include(../cmake/Dependencies.cmake)
+    if (NOT CMAKE_TOOLCHAIN_FILE)
+        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../SDK/UnDOS-toolchain.cmake"
+                CACHE FILEPATH "SDK cross-toolchain")
+    endif ()
     project(UnDOSCRT VERSION 0.0.1 LANGUAGES C CXX ASM)
     include(../cmake/Project.cmake)
-    add_subdirectory(../../undos-abi ABI)
+    add_subdirectory("${UNDOS_ABI_SOURCE_DIR}" ABI)
 endif()
 
 add_library(undoscrt STATIC
