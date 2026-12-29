@@ -277,6 +277,14 @@ uint32_t ui_backend_show_cursor(uint32_t show, int32_t *count) {
   return status;
 }
 
+uint32_t ui_backend_set_cursor_shape(uint32_t mode, uint32_t hotX,
+                                     uint32_t hotY, uint32_t width,
+                                     uint32_t height, const uint8_t *andMask,
+                                     const uint8_t *xorMask, uint32_t planeBytes) {
+  return UD_SYS_SetCursorShapeV1(mode, hotX, hotY, width, height,
+                                 andMask, planeBytes, xorMask, planeBytes);
+}
+
 uint32_t ui_backend_tick_ms(void) {
   uint32_t ms = 0;
   if (UD_SYS_GetTickCountV1(&ms) != SyscallReturnCode_OKAY) return 0;

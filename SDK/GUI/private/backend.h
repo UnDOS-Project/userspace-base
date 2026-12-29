@@ -127,12 +127,16 @@ uint32_t ui_backend_remove_menu_item(uint32_t menu, uint32_t item,
                                      uint32_t byPosition, uint32_t *itemId);
 uint32_t ui_backend_set_capture(uint32_t window);
 uint32_t ui_backend_release_capture(void);
-/* Cursor (USER 430-434), screen coordinates. rect NULL releases the clip. */
+/* Cursor (USER 430-434, 438), screen coordinates. rect NULL releases the clip. */
 uint32_t ui_backend_set_cursor_pos(int32_t x, int32_t y);
 uint32_t ui_backend_get_cursor_pos(int32_t *x, int32_t *y);
 uint32_t ui_backend_clip_cursor(const UiRect *rect);
 uint32_t ui_backend_get_clip_cursor(UiRect *rect);
 uint32_t ui_backend_show_cursor(uint32_t show, int32_t *count);
+uint32_t ui_backend_set_cursor_shape(uint32_t mode, uint32_t hotX,
+                                     uint32_t hotY, uint32_t width,
+                                     uint32_t height, const uint8_t *andMask,
+                                     const uint8_t *xorMask, uint32_t planeBytes);
 /* Milliseconds since an arbitrary start; ui_backend_sleep waits up to ms. */
 uint32_t ui_backend_tick_ms(void);
 void ui_backend_sleep(uint32_t ms);

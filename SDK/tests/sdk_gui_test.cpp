@@ -5012,3 +5012,46 @@ TEST_CASE("cursor position, clip and display count go through USER",
   REQUIRE(fakeCursorCount == -2);
   REQUIRE(ShowCursor(TRUE) == -1);
 }
+
+TEST_CASE("monochrome cursor handles send copied AND/XOR planes",
+          "[sdk][gui][input][cursor]") {
+  resetBackend();
+  REQUIRE(SetCursor(nullptr) == nullptr);
+  REQUIRE(lastCursorMode == 2);
+
+  const uint8_t andMask[]{0x80, 0x40, 0x20, 0x10};
+  const uint8_t xorMask[]{0x01, 0x02, 0x04, 0x08};
+  SetLastError(0);
+  REQUIRE(CreateCursor(nullptr, 0, 0, 0, 1, andMask, xorMask) == nullptr);
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+  SetLastError(0);
+  REQUIRE(CreateCursor(nullptr, 3, 0, 3, 2, andMask, xorMask) == nullptr);
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+  SetLastError(0);
+  REQUIRE(CreateCursor(nullptr, 0, 0, 3, 2, andMask, nullptr) == nullptr);
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+
+  HCURSOR cursor = CreateCursor(nullptr, 1, 1, 3, 2, andMask, xorMask);
+  REQUIRE(cursor != nullptr);
+  REQUIRE(SetCursor(cursor) == nullptr);
+  REQUIRE(cursorShapeCalls == 2);
+  REQUIRE(lastCursorMode == 1);
+  REQUIRE(lastCursorHotX == 1);
+  REQUIRE(lastCursorHotY == 1);
+  REQUIRE(lastCursorWidth == 3);
+  REQUIRE(lastCursorHeight == 2);
+  const std::vector<uint8_t> expectedAnd{0x80, 0x40, 0x20, 0x10};
+  const std::vector<uint8_t> expectedXor{0x01, 0x02, 0x04, 0x08};
+  REQUIRE(lastCursorAndMask == expectedAnd);
+  REQUIRE(lastCursorXorMask == expectedXor);
+  REQUIRE(DestroyCursor(cursor));
+  REQUIRE(GetCursor() == nullptr);
+  REQUIRE_FALSE(DestroyCursor(cursor));
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+
+  const HCURSOR stock = (HCURSOR)IDC_WAIT;
+  REQUIRE(SetCursor(stock) == nullptr);
+  REQUIRE(lastCursorMode == 0);
+  REQUIRE(SetCursor(nullptr) == stock);
+  REQUIRE(lastCursorMode == 2);
+}

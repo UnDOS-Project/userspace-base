@@ -1,6 +1,7 @@
 #include <limits.h>
 #include <windows.h>
 #include <undosgui/extensions.h>
+#include <undoscrt/heap.h>
 #include <undoscrt/string.h>
 
 #include "private/backend.h"
@@ -27,6 +28,14 @@ static TimerRecord timers[UI_TIMER_LIMIT];
 static UINT_PTR nextThreadTimer = 0x7000;
 static uint32_t captureWindow;
 static HCURSOR currentCursor;
+typedef struct CursorRecord {
+  uint32_t magic;
+  uint32_t hotX, hotY, width, height, planeBytes;
+  struct CursorRecord *next;
+  uint8_t planes[];
+} CursorRecord;
+static CursorRecord *cursorRecords;
+#define UI_CURSOR_MAGIC 0x55444352u
 /* Last ShowCursor count the kernel returned; the kernel owns the count. */
 static int lastCursorCount;
 
@@ -183,10 +192,83 @@ HCURSOR LoadCursor(HINSTANCE instance, LPCSTR name) {
   return (HCURSOR)resource;
 }
 
-/* NOT_YET_VERIFIED: the compositor (kernel GFX) has only a fixed crosshair
-   pointer and no cursor-shape operation, so the pointer on screen does not
-   change; the selection is only recorded. */
+static CursorRecord *cursor_record(HCURSOR cursor) {
+  for (CursorRecord *record = cursorRecords; record; record = record->next)
+    if ((HCURSOR)record == cursor && record->magic == UI_CURSOR_MAGIC)
+      return record;
+  return NULL;
+}
+
+HCURSOR CreateCursor(HINSTANCE instance, int xHotSpot, int yHotSpot,
+                     int width, int height, const void *andPlane,
+                     const void *xorPlane) {
+  UNREFERENCED_PARAMETER(instance);
+  if (width < 1 || width > 32 || height < 1 || height > 32 ||
+      xHotSpot < 0 || xHotSpot >= width || yHotSpot < 0 || yHotSpot >= height ||
+      !andPlane || !xorPlane) {
+    local_failure(UI_STATUS_INVALID_ARGUMENT, ERROR_INVALID_PARAMETER);
+    return NULL;
+  }
+  const uint32_t rowBytes = ((uint32_t)width + 15u) / 16u * 2u;
+  const uint32_t planeBytes = rowBytes * (uint32_t)height;
+  CursorRecord *record = (CursorRecord *)crt_malloc(sizeof(*record) + 2u * planeBytes);
+  if (!record) {
+    local_failure(UI_STATUS_OUT_OF_MEMORY, ERROR_NOT_ENOUGH_MEMORY);
+    return NULL;
+  }
+  record->magic = UI_CURSOR_MAGIC;
+  record->hotX = (uint32_t)xHotSpot;
+  record->hotY = (uint32_t)yHotSpot;
+  record->width = (uint32_t)width;
+  record->height = (uint32_t)height;
+  record->planeBytes = planeBytes;
+  memcpy(record->planes, andPlane, planeBytes);
+  memcpy(record->planes + planeBytes, xorPlane, planeBytes);
+  record->next = cursorRecords;
+  cursorRecords = record;
+  return (HCURSOR)record;
+}
+
+BOOL DestroyCursor(HCURSOR cursor) {
+  CursorRecord **link = &cursorRecords;
+  while (*link && (HCURSOR)*link != cursor)
+    link = &(*link)->next;
+  if (!*link || (*link)->magic != UI_CURSOR_MAGIC) {
+    local_failure(UI_STATUS_INVALID_ARGUMENT, ERROR_INVALID_PARAMETER);
+    return FALSE;
+  }
+  CursorRecord *record = *link;
+  *link = record->next;
+  if (currentCursor == cursor)
+    currentCursor = NULL;
+  record->magic = 0;
+  crt_free(record);
+  return TRUE;
+}
+
 HCURSOR SetCursor(HCURSOR cursor) {
+  uint32_t mode = 2, hotX = 0, hotY = 0, width = 0, height = 0;
+  const uint8_t *andMask = NULL, *xorMask = NULL;
+  CursorRecord *record = cursor_record(cursor);
+  if (record) {
+    mode = 1;
+    hotX = record->hotX;
+    hotY = record->hotY;
+    width = record->width;
+    height = record->height;
+    andMask = record->planes;
+    xorMask = record->planes + record->planeBytes;
+  } else if (cursor && IS_INTRESOURCE((LPCSTR)cursor) &&
+             stock_cursor((uintptr_t)cursor)) {
+    mode = 0;
+  } else if (cursor) {
+    local_failure(UI_STATUS_INVALID_ARGUMENT, ERROR_INVALID_PARAMETER);
+    return currentCursor;
+  }
+  if (!backend_ok(ui_backend_set_cursor_shape(mode, hotX, hotY, width,
+                                               height, andMask, xorMask,
+                                               mode == 1 ? record->planeBytes : 0)))
+    return currentCursor;
   const HCURSOR previous = currentCursor;
   currentCursor = cursor;
   return previous;

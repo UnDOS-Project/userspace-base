@@ -505,6 +505,10 @@ BOOL DragDetect(HWND window, POINT point);
 #define IDC_HAND MAKEINTRESOURCE(32649)
 #define IDC_APPSTARTING MAKEINTRESOURCE(32650)
 HCURSOR LoadCursor(HINSTANCE instance, LPCSTR name);
+HCURSOR CreateCursor(HINSTANCE instance, int xHotSpot, int yHotSpot,
+                     int width, int height, const void *andPlane,
+                     const void *xorPlane);
+BOOL DestroyCursor(HCURSOR cursor);
 HCURSOR SetCursor(HCURSOR cursor);
 HCURSOR GetCursor(void);
 int ShowCursor(BOOL show);

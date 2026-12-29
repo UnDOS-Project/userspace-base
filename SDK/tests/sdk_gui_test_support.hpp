@@ -64,7 +64,8 @@ enum class Operation {
   DeleteDisplayDc,
   SetCursorPos,
   ClipCursor,
-  ShowCursor
+  ShowCursor,
+  SetCursorShape
 };
 
 struct NativeWindow {
@@ -197,6 +198,9 @@ int32_t fakeCursorX = 0, fakeCursorY = 0;
 bool fakeClipped = false, lastClipRelease = false;
 UiRect fakeClip{};
 int32_t fakeCursorCount = 0;
+uint32_t cursorShapeCalls = 0, lastCursorMode = 0, lastCursorHotX = 0,
+         lastCursorHotY = 0, lastCursorWidth = 0, lastCursorHeight = 0;
+std::vector<uint8_t> lastCursorAndMask, lastCursorXorMask;
 struct FakeFile { uint64_t size; uint32_t attributes; uint32_t writeTime = 0; };
 std::map<std::string, FakeFile> fakeFiles;
 struct FakeMount { std::string path, label, fileSystem; uint32_t serial, flags; };
@@ -227,6 +231,10 @@ void resetBackend() {
   fakeClipped = lastClipRelease = false;
   fakeClip = {};
   fakeCursorCount = 0;
+  cursorShapeCalls = lastCursorMode = lastCursorHotX = lastCursorHotY = 0;
+  lastCursorWidth = lastCursorHeight = 0;
+  lastCursorAndMask.clear();
+  lastCursorXorMask.clear();
   fakeFiles = {{"/", {0, 0x10}}};
   fakeMounts = {{"/", "UNDOS", "FAT16", 0x1234ABCDu, UI_VOLUME_CASE_PRESERVED}};
   fakeOpen.clear();
@@ -833,6 +841,26 @@ uint32_t ui_backend_show_cursor(uint32_t show, int32_t *count) {
   if (const auto failed = status(Operation::ShowCursor)) return failed;
   fakeCursorCount += show ? 1 : -1;
   *count = fakeCursorCount;
+  return UI_STATUS_OK;
+}
+uint32_t ui_backend_set_cursor_shape(uint32_t mode, uint32_t hotX,
+                                     uint32_t hotY, uint32_t width,
+                                     uint32_t height, const uint8_t *andMask,
+                                     const uint8_t *xorMask, uint32_t planeBytes) {
+  if (const auto failed = status(Operation::SetCursorShape)) return failed;
+  ++cursorShapeCalls;
+  lastCursorMode = mode;
+  lastCursorHotX = hotX;
+  lastCursorHotY = hotY;
+  lastCursorWidth = width;
+  lastCursorHeight = height;
+  if (planeBytes) {
+    lastCursorAndMask.assign(andMask, andMask + planeBytes);
+    lastCursorXorMask.assign(xorMask, xorMask + planeBytes);
+  } else {
+    lastCursorAndMask.clear();
+    lastCursorXorMask.clear();
+  }
   return UI_STATUS_OK;
 }
 uint32_t ui_backend_tick_ms(void) { return fakeTicks; }
