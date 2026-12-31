@@ -27,7 +27,7 @@ typedef struct TimerRecord {
 static TimerRecord timers[UI_TIMER_LIMIT];
 static UINT_PTR nextThreadTimer = 0x7000;
 static uint32_t captureWindow;
-static HCURSOR currentCursor;
+static HCURSOR currentCursor = (HCURSOR)IDC_ARROW;
 typedef struct CursorRecord {
   uint32_t magic;
   uint32_t hotX, hotY, width, height, planeBytes;
@@ -43,7 +43,7 @@ void ui_input_reset(void) {
   memset(timers, 0, sizeof(timers));
   nextThreadTimer = 0x7000;
   captureWindow = 0;
-  currentCursor = NULL;
+  currentCursor = (HCURSOR)IDC_ARROW;
   lastCursorCount = 0;
 }
 
@@ -240,7 +240,7 @@ BOOL DestroyCursor(HCURSOR cursor) {
   CursorRecord *record = *link;
   *link = record->next;
   if (currentCursor == cursor)
-    currentCursor = NULL;
+    currentCursor = (HCURSOR)IDC_ARROW;
   record->magic = 0;
   crt_free(record);
   return TRUE;

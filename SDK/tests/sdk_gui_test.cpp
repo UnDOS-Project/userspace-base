@@ -4049,7 +4049,7 @@ TEST_CASE("timers, capture, cursors and drag detection follow Win32",
   REQUIRE(arrow);
   REQUIRE(LoadCursor(nullptr, IDC_WAIT) != arrow);
   REQUIRE(LoadCursor(nullptr, MAKEINTRESOURCE(32647)) == nullptr);
-  REQUIRE(SetCursor(arrow) == nullptr);
+  REQUIRE(SetCursor(arrow) == (HCURSOR)IDC_ARROW);
   REQUIRE(SetCursor(nullptr) == arrow);
   REQUIRE(GetCursor() == nullptr);
   REQUIRE(ShowCursor(FALSE) == -1);
@@ -5016,7 +5016,13 @@ TEST_CASE("cursor position, clip and display count go through USER",
 TEST_CASE("monochrome cursor handles send copied AND/XOR planes",
           "[sdk][gui][input][cursor]") {
   resetBackend();
-  REQUIRE(SetCursor(nullptr) == nullptr);
+  const HCURSOR savedCursor = SetCursor((HCURSOR)IDC_WAIT);
+  REQUIRE(savedCursor == (HCURSOR)IDC_ARROW);
+  REQUIRE(lastCursorMode == 0);
+  REQUIRE(SetCursor(savedCursor) == (HCURSOR)IDC_WAIT);
+  REQUIRE(lastCursorMode == 0);
+
+  REQUIRE(SetCursor(nullptr) == (HCURSOR)IDC_ARROW);
   REQUIRE(lastCursorMode == 2);
 
   const uint8_t andMask[]{0x80, 0x40, 0x20, 0x10};
@@ -5034,7 +5040,7 @@ TEST_CASE("monochrome cursor handles send copied AND/XOR planes",
   HCURSOR cursor = CreateCursor(nullptr, 1, 1, 3, 2, andMask, xorMask);
   REQUIRE(cursor != nullptr);
   REQUIRE(SetCursor(cursor) == nullptr);
-  REQUIRE(cursorShapeCalls == 2);
+  REQUIRE(cursorShapeCalls == 4);
   REQUIRE(lastCursorMode == 1);
   REQUIRE(lastCursorHotX == 1);
   REQUIRE(lastCursorHotY == 1);
@@ -5045,12 +5051,12 @@ TEST_CASE("monochrome cursor handles send copied AND/XOR planes",
   REQUIRE(lastCursorAndMask == expectedAnd);
   REQUIRE(lastCursorXorMask == expectedXor);
   REQUIRE(DestroyCursor(cursor));
-  REQUIRE(GetCursor() == nullptr);
+  REQUIRE(GetCursor() == (HCURSOR)IDC_ARROW);
   REQUIRE_FALSE(DestroyCursor(cursor));
   REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
 
   const HCURSOR stock = (HCURSOR)IDC_WAIT;
-  REQUIRE(SetCursor(stock) == nullptr);
+  REQUIRE(SetCursor(stock) == (HCURSOR)IDC_ARROW);
   REQUIRE(lastCursorMode == 0);
   REQUIRE(SetCursor(nullptr) == stock);
   REQUIRE(lastCursorMode == 2);
