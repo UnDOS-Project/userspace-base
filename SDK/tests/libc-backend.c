@@ -176,6 +176,12 @@ int undos_libc_fs_information(HANDLE handle, uint32_t *attributes) {
   if (handle == 1004) *attributes |= UNDOS_LIBC_FS_READ_ONLY;
   return 0;
 }
+int undos_libc_fs_details(HANDLE handle, uint64_t *size, uint32_t *modified) {
+  if (fs_operation_error) return fs_operation_error;
+  *size = handle == 1003 ? 1234 : 0;
+  *modified = handle == 1003 ? 0x5C21644Fu : 0; /* 2026-01-01 12:34:30 */
+  return 0;
+}
 int undos_libc_fs_read_directory(HANDLE handle, uint32_t index, char *name,
                                  size_t capacity, int *found) {
   if (fs_operation_error) return fs_operation_error;
@@ -198,4 +204,17 @@ int undos_libc_fs_move(HANDLE source, HANDLE directory, const char *name, int re
 int undos_libc_fs_delete(HANDLE handle) {
   (void)handle;
   return fs_operation_error;
+}
+
+#include <pthread.h>
+#include <sched.h>
+static uint32_t uptime;
+void test_uptime(uint32_t milliseconds) { uptime = milliseconds; }
+uint32_t undos_libc_uptime_ms(void) { return uptime; }
+void undos_libc_pause(void) { sched_yield(); }
+uint32_t undos_libc_thread_id(void) {
+  static uint32_t next;
+  static _Thread_local uint32_t id;
+  if (!id) id = __atomic_add_fetch(&next, 1, __ATOMIC_RELAXED);
+  return id;
 }

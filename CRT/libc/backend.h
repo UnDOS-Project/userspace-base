@@ -34,11 +34,17 @@ enum {
 };
 int undos_libc_fs_open(const char *path, unsigned mode, HANDLE *handle);
 int undos_libc_fs_information(HANDLE handle, uint32_t *attributes);
+/* modified: packed FAT date and time, 0 when unknown. */
+int undos_libc_fs_details(HANDLE handle, uint64_t *size, uint32_t *modified);
 int undos_libc_fs_read_directory(HANDLE handle, uint32_t index, char *name,
                                  size_t capacity, int *found);
 int undos_libc_fs_move(HANDLE source, HANDLE directory, const char *name, int replace);
 int undos_libc_fs_delete(HANDLE handle);
 void *undos_libc_allocate_pages(size_t size);
+uint32_t undos_libc_thread_id(void);
+// Lets other threads run; used while waiting for a lock.
+void undos_libc_pause(void);
+uint32_t undos_libc_uptime_ms(void);
 #ifdef __cplusplus
 [[noreturn]]
 #else

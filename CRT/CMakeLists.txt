@@ -30,6 +30,11 @@ add_library(undoscrt STATIC
     libc/format.c
     libc/filesystem.c
     libc/unistd.c
+    libc/scan.c
+    libc/time.c
+    libc/thread.c
+    libc/setjmp.S
+    libc/cxx.cpp
 )
 
 target_include_directories(undoscrt PUBLIC

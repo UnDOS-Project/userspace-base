@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include <time.h>
 
 #define S_IFMT  0170000
 #define S_IFDIR 0040000
@@ -20,6 +21,8 @@
 
 struct stat {
   mode_t st_mode;
+  off_t st_size;
+  time_t st_mtime; /* 0 when unknown */
 };
 
 #ifdef __cplusplus

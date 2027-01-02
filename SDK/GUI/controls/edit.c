@@ -223,7 +223,9 @@ LRESULT CALLBACK ui_edit_proc(HWND window, UINT message, WPARAM wParam,
     case WM_LBUTTONDBLCLK:
       set_selection(window, control, 0, -1);
       return 0;
-    case WM_KEYDOWN: return key_down(window, control, wParam);
+    case WM_KEYDOWN:
+      if (control->owner && ui_combobox_key(hwnd_from_value(control->owner), wParam)) return 0;
+      return key_down(window, control, wParam);
     case WM_CHAR: return character(window, control, wParam);
     case WM_SETFOCUS:
       InvalidateRect(window, NULL, TRUE);
@@ -234,6 +236,8 @@ LRESULT CALLBACK ui_edit_proc(HWND window, UINT message, WPARAM wParam,
       ui_control_notify(window, EN_KILLFOCUS);
       return 0;
     case WM_GETDLGCODE:
+      if (control->owner && SendMessage(hwnd_from_value(control->owner), CB_GETDROPPEDSTATE, 0, 0))
+        return DLGC_WANTALLKEYS | DLGC_HASSETSEL;
       return DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_HASSETSEL;
     case WM_SETTEXT: {
       control->caret = 0;

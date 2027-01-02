@@ -3902,6 +3902,9 @@ TEST_CASE("dialog templates run modally and modelessly",
   REQUIRE(MapDialogRect(dialog, &units));
   REQUIRE(units.right == LOWORD(GetDialogBaseUnits()));
   REQUIRE(units.bottom == HIWORD(GetDialogBaseUnits()));
+  variableTextMetrics = true;  // 50 letters of 7 pixels, "i" of 3 and "W" of 10
+  REQUIRE(LOWORD(GetDialogBaseUnits()) == 7);
+  variableTextMetrics = false;
 
   MSG message{};
   message.hwnd = dialog;
@@ -4800,6 +4803,16 @@ TEST_CASE("threads, events and critical sections map to kernel objects",
   REQUIRE(CreateThread(nullptr, 0x200000, worker, nullptr, 0, nullptr) == 0);
   REQUIRE(GetLastError() == ERROR_NOT_ENOUGH_MEMORY);
   REQUIRE(GetCurrentThreadId() == 7);
+  REQUIRE(GetCurrentThread() == static_cast<HANDLE>(-2));
+  REQUIRE(GetExitCodeThread(GetCurrentThread(), &code));
+  REQUIRE(code == STILL_ACTIVE);
+  REQUIRE_FALSE(GetExitCodeThread(GetCurrentThread(), nullptr));
+  REQUIRE(WaitForSingleObject(GetCurrentThread(), 0) == WAIT_TIMEOUT);
+  REQUIRE(CloseHandle(GetCurrentThread()));
+  REQUIRE(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST));
+  REQUIRE(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_LOWEST);
+  REQUIRE_FALSE(SetThreadPriority(thread, THREAD_PRIORITY_NORMAL));
+  REQUIRE(GetThreadPriority(thread) == THREAD_PRIORITY_ERROR_RETURN);
 
   HANDLE manual = CreateEvent(nullptr, TRUE, FALSE, nullptr);
   HANDLE automatic = CreateEvent(nullptr, FALSE, TRUE, nullptr);
@@ -5060,4 +5073,536 @@ TEST_CASE("monochrome cursor handles send copied AND/XOR planes",
   REQUIRE(lastCursorMode == 0);
   REQUIRE(SetCursor(nullptr) == stock);
   REQUIRE(lastCursorMode == 2);
+}
+
+TEST_CASE("File handles create, write, seek and read", "[sdk-gui][file]") {
+  resetBackend();
+  DWORD moved = 0;
+  char text[16]{};
+  REQUIRE(CreateFile("/HANDLE.TXT", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, 0) == INVALID_HANDLE_VALUE);
+  REQUIRE(GetLastError() == ERROR_FILE_NOT_FOUND);
+  REQUIRE(CreateFile("/HANDLE.TXT", GENERIC_READ, 0, nullptr, CREATE_ALWAYS, 0, 0) == INVALID_HANDLE_VALUE);
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+  REQUIRE(CreateFile("/HANDLE.TXT", GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0) ==
+          INVALID_HANDLE_VALUE);
+  REQUIRE(GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+
+  HANDLE file = CreateFile("/HANDLE.TXT", GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, 0);
+  REQUIRE(file != INVALID_HANDLE_VALUE);
+  REQUIRE(WriteFile(file, "hello world", 11, &moved, nullptr));
+  REQUIRE(moved == 11);
+  REQUIRE(GetFileSize(file, nullptr) == 11);
+  REQUIRE(SetFilePointer(file, -5, nullptr, FILE_END) == 6);
+  REQUIRE(ReadFile(file, text, sizeof(text), &moved, nullptr));
+  REQUIRE(std::string(text, moved) == "world");
+  REQUIRE(ReadFile(file, text, sizeof(text), &moved, nullptr));
+  REQUIRE(moved == 0);
+  REQUIRE(SetFilePointer(file, -1, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER);
+  REQUIRE(SetFilePointer(file, 5, nullptr, FILE_BEGIN) == 5);
+  REQUIRE(SetEndOfFile(file));
+  REQUIRE(GetFileSize(file, nullptr) == 5);
+  REQUIRE(ui_backend_file_close((uint32_t)file) == UI_STATUS_OK);
+
+  REQUIRE(CreateFile("/HANDLE.TXT", GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, 0) == INVALID_HANDLE_VALUE);
+  REQUIRE(GetLastError() == ERROR_FILE_EXISTS);
+  file = CreateFile("/HANDLE.TXT", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, 0);
+  REQUIRE(file != INVALID_HANDLE_VALUE);
+  REQUIRE(GetLastError() == ERROR_ALREADY_EXISTS);
+  REQUIRE(GetFileSize(file, nullptr) == 0);
+  REQUIRE(ui_backend_file_close((uint32_t)file) == UI_STATUS_OK);
+  REQUIRE_FALSE(ReadFile(0x7777, text, 1, &moved, nullptr));
+  REQUIRE(GetLastError() == ERROR_INVALID_HANDLE);
+  fakeFiles.erase("/HANDLE.TXT");
+  fakeFileData.erase("/HANDLE.TXT");
+}
+
+TEST_CASE("Named mutexes are kernel mutexes", "[sdk-gui][sync]") {
+  const uint32_t self = fakeThreadId;
+  REQUIRE(OpenMutex(SYNCHRONIZE, FALSE, "named") == 0);
+  REQUIRE(GetLastError() == ERROR_FILE_NOT_FOUND);
+  REQUIRE(OpenMutex(SYNCHRONIZE, FALSE, nullptr) == 0);
+  REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+  REQUIRE(CreateMutex(nullptr, FALSE, std::string(64, 'n').c_str()) == 0);
+  REQUIRE(GetLastError() == ERROR_FILENAME_EXCED_RANGE);
+  const HANDLE mutex = CreateMutex(nullptr, TRUE, "named");
+  REQUIRE(mutex != 0);
+  REQUIRE(GetLastError() == ERROR_SUCCESS);
+  REQUIRE(CreateMutex(nullptr, FALSE, "named") == mutex);
+  REQUIRE(GetLastError() == ERROR_ALREADY_EXISTS);
+  REQUIRE(OpenMutex(MUTEX_ALL_ACCESS, FALSE, "named") == mutex);
+
+  fakeThreadId = self + 1;
+  REQUIRE(WaitForSingleObject(mutex, 0) == WAIT_TIMEOUT);
+  REQUIRE_FALSE(ReleaseMutex(mutex));
+  REQUIRE(GetLastError() == ERROR_NOT_OWNER);
+  // The owner ended without releasing it.
+  fakeMutexes[(uint32_t)mutex].depth = 0;
+  fakeMutexes[(uint32_t)mutex].abandoned = true;
+  REQUIRE(WaitForSingleObject(mutex, 0) == WAIT_ABANDONED);
+  REQUIRE(ReleaseMutex(mutex));
+
+  const HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+  const HANDLE handles[] = {mutex, event};
+  fakeMutexes[(uint32_t)mutex].abandoned = true;
+  REQUIRE(WaitForMultipleObjects(2, handles, FALSE, 0) == WAIT_ABANDONED_0);
+  REQUIRE(ReleaseMutex(mutex));
+  REQUIRE(WaitForMultipleObjects(2, handles, TRUE, 0) == WAIT_TIMEOUT);
+  REQUIRE(fakeMutexes[(uint32_t)mutex].depth == 0);
+  REQUIRE(SetEvent(event));
+  REQUIRE(WaitForMultipleObjects(2, handles, TRUE, 0) == WAIT_OBJECT_0);
+  REQUIRE(ReleaseMutex(mutex));
+  REQUIRE(CloseHandle(event));
+  REQUIRE(CloseHandle(mutex));
+  fakeThreadId = self;
+}
+
+TEST_CASE("Module handles name the loaded images", "[sdk-gui][process]") {
+  static const char strings[] = "\0public\0hidden\0local\0missing";
+  const UiSymbol symbols[] = {{0, 0, 0, 0, 0, 0},     {1, 0x120, 4, 0x12, 0, 1}, {8, 0x130, 4, 0x12, 2, 1},
+                              {15, 0x140, 4, 0x02, 0, 1}, {21, 0, 0, 0x12, 0, 0}};
+  fakeModules = {{0x10000, 0, "/Apps.d/PROG.ELF", nullptr, 0, nullptr, 0},
+                 {0x11000000, 0x10FFF000, "/System/lib.so", symbols, 5, strings, sizeof(strings)}};
+  const HINSTANCE program = GetModuleHandle(nullptr);
+  const HMODULE library = GetModuleHandle("LIB.SO");
+  REQUIRE(reinterpret_cast<uintptr_t>(program) == 0x10000);
+  REQUIRE(reinterpret_cast<uintptr_t>(library) == 0x11000000);
+  REQUIRE(GetModuleHandle("lib") == library);
+  REQUIRE(GetModuleHandle("\\system\\lib.so") == library);
+  REQUIRE(GetModuleHandle("/Apps.d/prog") == program);
+  for (const char *name : {"", "li", "lib.", "kernel32.dll", "/Apps", "/Apps/lib.so"}) {
+    SetLastError(0);
+    REQUIRE(GetModuleHandle(name) == nullptr);
+    REQUIRE(GetLastError() == ERROR_MOD_NOT_FOUND);
+  }
+
+  char path[32];
+  REQUIRE(GetModuleFileName(nullptr, path, sizeof(path)) == 16);
+  REQUIRE(std::string(path) == "/Apps.d/PROG.ELF");
+  REQUIRE(GetModuleFileName(library, path, 15) == 14);
+  REQUIRE(GetModuleFileName(library, path, 14) == 14);
+  REQUIRE(GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+  REQUIRE(std::string(path) == "/System/lib.s");
+  REQUIRE(GetModuleFileName(library, path, 0) == 0);
+  REQUIRE(GetModuleFileName(reinterpret_cast<HMODULE>(uintptr_t{1}), path, sizeof(path)) == 0);
+  REQUIRE(GetLastError() == ERROR_MOD_NOT_FOUND);
+
+  REQUIRE(reinterpret_cast<uintptr_t>(GetProcAddress(library, "public")) == 0x10FFF120);
+  for (const char *name : {"hidden", "local", "missing", "other", reinterpret_cast<const char *>(uintptr_t{1})}) {
+    SetLastError(0);
+    REQUIRE(GetProcAddress(library, name) == nullptr);
+    REQUIRE(GetLastError() == ERROR_PROC_NOT_FOUND);
+  }
+  REQUIRE(GetProcAddress(program, "public") == nullptr);
+  fakeModules.clear();
+}
+
+TEST_CASE("LoadLibrary searches the program, system and current directories", "[sdk-gui][process]") {
+  using Paths = std::vector<std::string>;
+  resetBackend();
+  fakeFiles["/Work"] = {0, 0x10};
+  REQUIRE(SetCurrentDirectory("/Work"));
+  fakeModules = {{0x10000, 0, "/Apps/PROG.ELF", nullptr, 0, nullptr, 0},
+                 {0x11000000, 0, "/System/LIB.SO", nullptr, 0, nullptr, 0}};
+  const auto load = [](const char *name) {
+    fakeLoads.clear();
+    return reinterpret_cast<uintptr_t>(LoadLibrary(name));
+  };
+  fakeLibrary = "/Work/plug.so";
+  REQUIRE(load("plug") == 0x12000000);
+  REQUIRE(fakeLoads == Paths{"/Apps/plug.so", "/System/plug.so", "/Work/plug.so"});
+  REQUIRE(load("..\\Work\\plug.so") == 0x12000000);
+  REQUIRE(fakeLoads == Paths{"/Work/plug.so"});
+  REQUIRE(load("lib") == 0x11000000);// loaded, so there is no search
+  REQUIRE(fakeLoads == Paths{"/System/LIB.SO"});
+  fakeLibrary = "/Apps/plug";
+  REQUIRE(load("plug.") == 0x12000000);// a final period: no extension
+
+  REQUIRE(load("none.dll") == 0);
+  REQUIRE(GetLastError() == ERROR_MOD_NOT_FOUND);
+  REQUIRE(fakeLoads.size() == 3);
+  for (const char *name : {static_cast<const char *>(nullptr), "", "/Work/"}) {
+    REQUIRE(load(name) == 0);
+    REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
+  }
+  REQUIRE(load(std::string(300, 'a').c_str()) == 0);
+  REQUIRE(GetLastError() == ERROR_MOD_NOT_FOUND);
+
+  // A file that is found but does not load ends the search.
+  for (const auto &[result, error] : std::vector<std::pair<uint32_t, DWORD>>{
+           {UI_LOAD_INVALID_IMAGE, ERROR_BAD_EXE_FORMAT}, {UI_LOAD_MISSING_DEPENDENCY, ERROR_MOD_NOT_FOUND},
+           {UI_LOAD_UNRESOLVED_SYMBOL, ERROR_PROC_NOT_FOUND}, {UI_LOAD_NO_RESOURCES, ERROR_NOT_ENOUGH_MEMORY},
+           {UI_LOAD_BUSY, ERROR_ACCESS_DENIED}}) {
+    fakeLoadResult = result;
+    REQUIRE(load("plug.") == 0);
+    REQUIRE(GetLastError() == error);
+    REQUIRE(fakeLoads.size() == 1);
+  }
+  REQUIRE(FreeLibrary(reinterpret_cast<HMODULE>(uintptr_t{0x12000000})));
+  REQUIRE_FALSE(FreeLibrary(nullptr));
+  REQUIRE(GetLastError() == ERROR_MOD_NOT_FOUND);
+  fakeLoadResult = UI_LOAD_OK;
+  fakeModules.clear();
+  REQUIRE(SetCurrentDirectory("/"));
+}
+
+TEST_CASE("Process and system calls", "[sdk-gui][process]") {
+  REQUIRE(GetCurrentProcessId() == 12);
+  REQUIRE(TerminateProcess(0x900, 3));
+  REQUIRE(fakeTerminated[0x900] == 3);
+  REQUIRE_FALSE(TerminateProcess(0x900, 4));
+  REQUIRE(GetLastError() == ERROR_ACCESS_DENIED);
+  REQUIRE_FALSE(TerminateProcess(5, 4));
+  REQUIRE(GetLastError() == ERROR_INVALID_HANDLE);
+
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  REQUIRE(info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL);
+  REQUIRE(info.dwPageSize == 4096);
+  REQUIRE(info.dwNumberOfProcessors == 2);
+  REQUIRE(info.dwActiveProcessorMask == 3);
+  REQUIRE(info.dwProcessorType == PROCESSOR_INTEL_386);
+  REQUIRE(info.wProcessorLevel == 3);
+  fakeProcessorSignature = 0x000106A5;// family 6, model 0x1A, stepping 5
+  GetSystemInfo(&info);
+  REQUIRE(info.dwProcessorType == PROCESSOR_INTEL_PENTIUM);
+  REQUIRE(info.wProcessorLevel == 6);
+  REQUIRE(info.wProcessorRevision == 0x1A05);
+  fakeProcessorSignature = 3u << 8;
+}
+
+TEST_CASE("FindWindow tells a missing title from an empty one", "[sdk-gui][process]") {
+  REQUIRE(FindWindow("Class", nullptr) == nullptr);
+  REQUIRE(GetLastError() == ERROR_NOT_FOUND);
+  REQUIRE(lastFindClass == "Class");
+  REQUIRE_FALSE(lastFindHadTitle);
+  fakeFoundWindow = 0x77;
+  REQUIRE(reinterpret_cast<uintptr_t>(FindWindow(nullptr, "")) == 0x77);
+  REQUIRE_FALSE(lastFindHadClass);
+  REQUIRE(lastFindHadTitle);
+  fakeFoundWindow = 0;
+}
+
+TEST_CASE("Mutexes and semaphores follow Win32 ownership and counts", "[sdk-gui][sync]") {
+  const uint32_t self = fakeThreadId;
+  HANDLE mutex = CreateMutex(nullptr, TRUE, nullptr);
+  REQUIRE(mutex != 0);
+  REQUIRE(WaitForSingleObject(mutex, 0) == WAIT_OBJECT_0);
+  fakeThreadId = self + 1;
+  REQUIRE(WaitForSingleObject(mutex, 0) == WAIT_TIMEOUT);
+  REQUIRE_FALSE(ReleaseMutex(mutex));
+  REQUIRE(GetLastError() == ERROR_NOT_OWNER);
+  fakeThreadId = self;
+  REQUIRE(ReleaseMutex(mutex));
+  REQUIRE(ReleaseMutex(mutex));
+  REQUIRE_FALSE(ReleaseMutex(mutex));
+  fakeThreadId = self + 1;
+  REQUIRE(WaitForSingleObject(mutex, 50) == WAIT_OBJECT_0);
+  REQUIRE(ReleaseMutex(mutex));
+  fakeThreadId = self;
+
+  REQUIRE(CreateSemaphore(nullptr, 3, 2, nullptr) == 0);
+  HANDLE semaphore = CreateSemaphore(nullptr, 1, 3, nullptr);
+  LONG previous = -1;
+  REQUIRE(WaitForSingleObject(semaphore, 0) == WAIT_OBJECT_0);
+  REQUIRE(WaitForSingleObject(semaphore, 0) == WAIT_TIMEOUT);
+  REQUIRE(ReleaseSemaphore(semaphore, 2, &previous));
+  REQUIRE(previous == 0);
+  REQUIRE_FALSE(ReleaseSemaphore(semaphore, 2, &previous));
+  REQUIRE(GetLastError() == ERROR_TOO_MANY_POSTS);
+  REQUIRE_FALSE(ReleaseMutex(semaphore));
+
+  HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+  const HANDLE any[]{event, semaphore};
+  REQUIRE(WaitForMultipleObjects(2, any, FALSE, 0) == WAIT_OBJECT_0 + 1);
+  /* A failed wait-all must put back what it took. */
+  const HANDLE all[]{semaphore, mutex, event};
+  const uint32_t before = fakeTicks;
+  REQUIRE(WaitForMultipleObjects(3, all, TRUE, 30) == WAIT_TIMEOUT);
+  REQUIRE(fakeTicks - before >= 30);
+  REQUIRE(SetEvent(event));
+  REQUIRE(WaitForMultipleObjects(3, all, TRUE, 0) == WAIT_OBJECT_0);
+  REQUIRE(WaitForMultipleObjects(2, any, FALSE, 0) == WAIT_TIMEOUT);
+  REQUIRE(ReleaseMutex(mutex));
+  REQUIRE(CloseHandle(mutex));
+  REQUIRE_FALSE(CloseHandle(mutex));
+  REQUIRE(WaitForSingleObject(mutex, 0) == WAIT_FAILED);
+  REQUIRE(WaitForMultipleObjects(2, all + 1, FALSE, 0) == WAIT_FAILED);
+  REQUIRE(CloseHandle(semaphore));
+  REQUIRE(CloseHandle(event));
+}
+
+TEST_CASE("Comm calls map DCB, lines and errors to the serial device", "[sdk-gui][comm]") {
+  resetBackend();
+  const HANDLE port = kFakeSerialHandle;
+  DCB dcb{};
+  REQUIRE(GetCommState(port, &dcb));
+  REQUIRE(sizeof(DCB) == 28);
+  REQUIRE(dcb.DCBlength == sizeof(DCB));
+  REQUIRE(dcb.BaudRate == 115200);
+  REQUIRE(dcb.ByteSize == 8);
+  REQUIRE(dcb.fDtrControl == DTR_CONTROL_ENABLE);
+
+  dcb.BaudRate = 9600;
+  dcb.ByteSize = 7;
+  dcb.Parity = EVENPARITY;
+  dcb.StopBits = TWOSTOPBITS;
+  dcb.fOutxCtsFlow = TRUE;
+  dcb.fRtsControl = RTS_CONTROL_HANDSHAKE;
+  REQUIRE(SetCommState(port, &dcb));
+  REQUIRE(fakeSerialConfig.stop_bits == 2);
+  REQUIRE(fakeSerialStatus.flow == UI_SERIAL_FLOW_RTS_CTS);
+  DCB back{};
+  REQUIRE(GetCommState(port, &back));
+  REQUIRE(back.BaudRate == 9600);
+  REQUIRE(back.Parity == EVENPARITY);
+  REQUIRE(back.StopBits == TWOSTOPBITS);
+  REQUIRE(back.fRtsControl == RTS_CONTROL_HANDSHAKE);
+  REQUIRE_FALSE(EscapeCommFunction(port, CLRRTS));
+
+  const auto refused = [&](auto &&change) {
+    DCB bad = back;
+    change(bad);
+    return !SetCommState(port, &bad) && GetLastError() == ERROR_INVALID_PARAMETER &&
+           fakeSerialConfig.baud == 9600 && fakeSerialStatus.flow == UI_SERIAL_FLOW_RTS_CTS;
+  };
+  REQUIRE(refused([](DCB &d) { d.Parity = MARKPARITY; }));
+  REQUIRE(refused([](DCB &d) { d.StopBits = ONE5STOPBITS; }));
+  REQUIRE(refused([](DCB &d) { d.fOutX = TRUE; }));
+  REQUIRE(refused([](DCB &d) { d.fOutX = d.fInX = TRUE; }));
+  REQUIRE(refused([](DCB &d) { d.fOutxDsrFlow = TRUE; }));
+  REQUIRE(refused([](DCB &d) { d.DCBlength = 0; }));
+  REQUIRE(refused([](DCB &d) { d.BaudRate = 230400; d.fOutxCtsFlow = FALSE; d.fRtsControl = RTS_CONTROL_ENABLE; }));
+
+  back.fOutxCtsFlow = FALSE;
+  back.fRtsControl = RTS_CONTROL_ENABLE;
+  back.fOutX = back.fInX = TRUE;
+  REQUIRE(SetCommState(port, &back));
+  REQUIRE(fakeSerialStatus.flow == UI_SERIAL_FLOW_XON_XOFF);
+  REQUIRE(EscapeCommFunction(port, CLRDTR));
+  REQUIRE(fakeSerialStatus.dtr == 0);
+  REQUIRE(fakeSerialStatus.rts == 1);
+  REQUIRE(EscapeCommFunction(port, CLRRTS));
+  REQUIRE(fakeSerialStatus.rts == 0);
+  REQUIRE(SetCommBreak(port));
+  REQUIRE(fakeSerialBreak == 1);
+  REQUIRE(ClearCommBreak(port));
+  REQUIRE(fakeSerialBreak == 0);
+
+  fakeSerialStatus.errors = CE_OVERRUN | CE_FRAME;
+  fakeSerialStatus.rx_queued = 12;
+  fakeSerialStatus.tx_held = 1;
+  REQUIRE(GetCommState(port, &back));
+  DWORD errors = 0;
+  COMSTAT state{};
+  REQUIRE(ClearCommError(port, &errors, &state));
+  REQUIRE(errors == (CE_OVERRUN | CE_FRAME));
+  REQUIRE(state.cbInQue == 12);
+  REQUIRE(state.fXoffHold);
+  REQUIRE(ClearCommError(port, &errors, nullptr));
+  REQUIRE(errors == 0);
+
+  fakeSerialModem = {1, 0, 0, 1};
+  DWORD modem = 0;
+  REQUIRE(GetCommModemStatus(port, &modem));
+  REQUIRE(modem == (MS_CTS_ON | MS_RLSD_ON));
+  REQUIRE(PurgeComm(port, PURGE_RXCLEAR | PURGE_RXABORT));
+  REQUIRE(fakeSerialPurge.rx == 1);
+  REQUIRE(fakeSerialPurge.tx == 0);
+  REQUIRE_FALSE(PurgeComm(port, 0));
+  COMMTIMEOUTS timeouts{MAXDWORD, 0, 0, 1, 2};
+  REQUIRE(SetCommTimeouts(port, &timeouts));
+  timeouts = {};
+  REQUIRE(GetCommTimeouts(port, &timeouts));
+  REQUIRE(timeouts.ReadIntervalTimeout == MAXDWORD);
+  REQUIRE(timeouts.WriteTotalTimeoutConstant == 2);
+  REQUIRE(SetupComm(port, 4096, 4096));
+  REQUIRE_FALSE(GetCommState(0x7777, &back));
+}
+
+TEST_CASE("Created fonts select real fonts and do not leak aliases", "[sdk-gui][gdi][font]") {
+  resetBackend();
+  HWND window = make_window("logfont");
+  PAINTSTRUCT paint{};
+  HDC dc = BeginPaint(window, &paint);
+  REQUIRE(dc != nullptr);
+  LOGFONT wanted{};
+  wanted.lfHeight = -12;
+  wanted.lfWeight = FW_BOLD;
+  wanted.lfUnderline = TRUE;
+  wanted.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+  lstrcpy(wanted.lfFaceName, "Lucida Console");
+  HFONT bold = CreateFontIndirect(&wanted);
+  REQUIRE(bold != nullptr);
+  LOGFONT back{};
+  REQUIRE(GetObject(bold, sizeof(back), &back) == sizeof(LOGFONT));
+  REQUIRE(std::string(back.lfFaceName) == "Lucida Console");
+  REQUIRE(back.lfHeight == -12);
+  REQUIRE(CreateFontIndirect(nullptr) == nullptr);
+
+  const size_t open = fontFormats.size();
+  HGDIOBJ previous = SelectObject(dc, bold);
+  REQUIRE(previous == GetStockObject(SYSTEM_FONT));
+  REQUIRE(TextOut(dc, 0, 0, "AB", 2));
+  REQUIRE(drawnFontLayouts.back() == UNDOS_TEXT_UNIFORM_GRID);
+  TEXTMETRIC metrics{};
+  REQUIRE(GetTextMetrics(dc, &metrics));
+  REQUIRE(metrics.tmWeight == FW_BOLD);
+  REQUIRE(metrics.tmUnderlined);
+  REQUIRE_FALSE(metrics.tmPitchAndFamily & TMPF_FIXED_PITCH);
+  REQUIRE_FALSE(DeleteObject(bold));
+  for (int i = 0; i < 50; ++i) {
+    REQUIRE(SelectObject(dc, previous) == bold);
+    REQUIRE(SelectObject(dc, bold) == previous);
+  }
+  REQUIRE(fontFormats.size() == open);
+  REQUIRE(SelectObject(dc, previous) == bold);
+  REQUIRE(TextOut(dc, 0, 0, "AB", 2));
+  REQUIRE(drawnFontLayouts.back() == UNDOS_TEXT_PROPORTIONAL);
+  REQUIRE(DeleteObject(bold));
+  REQUIRE(GetObject(bold, sizeof(back), &back) == 0);
+  REQUIRE(EndPaint(window, &paint));
+  REQUIRE(fontFormats.empty());
+}
+
+TEST_CASE("Combo boxes select, drop down and clean up", "[sdk-gui][controls][combobox]") {
+  resetBackend();
+  backendClientRect = {0, 0, 80, 100};
+  HWND parent = make_recording_window("combo-parent");
+  const auto add = [](HWND combo, const char *item) {
+    return SendMessage(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
+  };
+  const auto text_of = [](HWND combo) {
+    char text[32]{};
+    GetWindowText(combo, text, sizeof(text));
+    return std::string(text);
+  };
+
+  HWND list = CreateWindow("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_SORT,
+                           10, 10, 100, 90, parent, reinterpret_cast<HMENU>(60), nullptr, nullptr);
+  REQUIRE(list != nullptr);
+  RECT rect{};
+  REQUIRE(GetWindowRect(list, &rect));
+  /* The window keeps the field height; the rest belongs to the list. */
+  const LONG fieldHeight = static_cast<LONG>(SendMessage(list, CB_GETITEMHEIGHT, static_cast<WPARAM>(-1), 0));
+  REQUIRE(std::any_of(moveRequests.begin(), moveRequests.end(), [&](const auto &move) {
+    return move[2] == rect.right - rect.left && move[3] == fieldHeight;
+  }));
+  REQUIRE(add(list, "pear") == 0);
+  REQUIRE(add(list, "apple") == 0);
+  REQUIRE(add(list, "fig") == 1);
+  REQUIRE(SendMessage(list, CB_GETCOUNT, 0, 0) == 3);
+  REQUIRE(SendMessage(list, CB_GETCURSEL, 0, 0) == CB_ERR);
+  REQUIRE(text_of(list).empty());
+  sentMessages.clear();
+  REQUIRE(SendMessage(list, CB_SETCURSEL, 1, 0) == 1);
+  REQUIRE_FALSE(sent_command(60, CBN_SELCHANGE));
+  REQUIRE(text_of(list) == "fig");
+
+  SetFocus(list);
+  SendMessage(list, WM_LBUTTONDOWN, 0, 0);
+  REQUIRE(sent_command(60, CBN_DROPDOWN));
+  REQUIRE(SendMessage(list, CB_GETDROPPEDSTATE, 0, 0));
+  REQUIRE(SendMessage(list, WM_GETDLGCODE, 0, 0) & DLGC_WANTALLKEYS);
+  SendMessage(list, WM_KEYDOWN, VK_DOWN, 0);
+  REQUIRE(sent_command(60, CBN_SELCHANGE));
+  REQUIRE(text_of(list) == "pear");
+  SendMessage(list, WM_KEYDOWN, VK_ESCAPE, 0);
+  REQUIRE(sent_command(60, CBN_SELENDCANCEL));
+  REQUIRE(sent_command(60, CBN_CLOSEUP));
+  REQUIRE(text_of(list) == "fig");
+  SendMessage(list, WM_CHAR, 'a', 0);
+  REQUIRE(text_of(list) == "apple");
+
+  /* A click in the open list selects, closes it and reports once. */
+  SendMessage(list, CB_SHOWDROPDOWN, TRUE, 0);
+  RECT dropped{};
+  REQUIRE(SendMessage(list, CB_GETDROPPEDCONTROLRECT, 0, reinterpret_cast<LPARAM>(&dropped)));
+  REQUIRE(dropped.top == rect.bottom);
+  const auto live_roots = [] {
+    std::vector<HWND> found;
+    for (uintptr_t value = 1; value < 0x1000; ++value) {
+      const HWND window = reinterpret_cast<HWND>(value);
+      if (IsWindow(window) && !GetParent(window)) found.push_back(window);
+    }
+    return found;
+  };
+  const auto roots = live_roots();
+  REQUIRE(roots.size() == 2);
+  HWND popup = roots[0] == parent ? roots[1] : roots[0];
+  /* The open list has the focus, and its keys reach the combo box. */
+  REQUIRE(GetFocus() == popup);
+  SendMessage(popup, WM_KEYDOWN, VK_DOWN, 0);
+  REQUIRE(text_of(list) == "fig");
+  sentMessages.clear();
+  const int height = static_cast<int>(SendMessage(list, CB_GETITEMHEIGHT, 0, 0));
+  SendMessage(popup, WM_LBUTTONDOWN, 0, MAKELPARAM(5, 2 * height + 2));
+  REQUIRE_FALSE(SendMessage(list, CB_GETDROPPEDSTATE, 0, 0));
+  REQUIRE(sent_command(60, CBN_SELENDOK));
+  REQUIRE(sent_command(60, CBN_SELCHANGE));
+  REQUIRE(GetFocus() == list);
+  REQUIRE(text_of(list) == "pear");
+  SendMessage(list, WM_PAINT, 0, 0);
+  REQUIRE(DestroyWindow(list));
+  REQUIRE_FALSE(IsWindow(popup));
+
+  HWND edit = CreateWindow("ComboBox", "start", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN, 0, 40, 100, 90,
+                           parent, reinterpret_cast<HMENU>(61), nullptr, nullptr);
+  REQUIRE(edit != nullptr);
+  REQUIRE(text_of(edit) == "start");
+  add(edit, "one");
+  add(edit, "two");
+  HWND field = GetWindow(edit, GW_CHILD);
+  sentMessages.clear();
+  SendMessage(field, WM_KEYDOWN, VK_END, 0);
+  SendMessage(field, WM_CHAR, '!', 0);
+  REQUIRE(sent_command(61, CBN_EDITCHANGE));
+  REQUIRE(text_of(edit) == "start!");
+  SendMessage(field, WM_KEYDOWN, VK_DOWN, 0);
+  REQUIRE(text_of(edit) == "one");
+  REQUIRE(SendMessage(edit, CB_SELECTSTRING, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>("tw")) == 1);
+  REQUIRE(text_of(edit) == "two");
+
+  HWND simple = CreateWindow("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_SIMPLE, 0, 60, 100, 60, parent,
+                             reinterpret_cast<HMENU>(62), nullptr, nullptr);
+  REQUIRE(simple != nullptr);
+  add(simple, "x");
+  REQUIRE(SendMessage(simple, CB_SETCURSEL, 0, 0) == 0);
+  REQUIRE(text_of(simple) == "x");
+  REQUIRE(DestroyWindow(parent));
+  REQUIRE(live_roots().empty());
+}
+
+TEST_CASE("IsZoomed, CallWindowProc and MulDiv", "[sdk-gui]") {
+  resetBackend();
+  HWND window = make_window("zoomed");
+  REQUIRE_FALSE(IsZoomed(window));
+  backendWindowRect = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+  REQUIRE(IsZoomed(window));
+  REQUIRE_FALSE(IsZoomed(nullptr));
+  const WNDPROC echo = [](HWND, UINT message, WPARAM wParam, LPARAM) -> LRESULT {
+    return static_cast<LRESULT>(message + wParam);
+  };
+  REQUIRE(CallWindowProc(echo, window, 5, 6, 0) == 11);
+  REQUIRE(CallWindowProc(nullptr, window, WM_USER, 0, 0) == 0);
+  REQUIRE(MulDiv(12, 96, 72) == 16);
+  REQUIRE(MulDiv(-5, 1, 2) == -3);
+  REQUIRE(MulDiv(5, 1, -2) == -3);
+  REQUIRE(MulDiv(1, 1, 0) == -1);
+  REQUIRE(MulDiv(0x7FFFFFFF, 2, 1) == -1);
+}
+
+TEST_CASE("File dialogs refuse what they cannot do", "[sdk-gui][commdlg]") {
+  resetBackend();
+  char file[MAX_PATH] = "";
+  OPENFILENAME parameters{};
+  REQUIRE_FALSE(GetOpenFileName(nullptr));
+  REQUIRE(CommDlgExtendedError() == CDERR_INITIALIZATION);
+  parameters.lpstrFile = file;
+  parameters.nMaxFile = sizeof(file);
+  REQUIRE_FALSE(GetOpenFileName(&parameters));
+  REQUIRE(CommDlgExtendedError() == CDERR_STRUCTSIZE);
+  parameters.lStructSize = sizeof(parameters);
+  parameters.Flags = OFN_ENABLEHOOK;
+  REQUIRE_FALSE(GetSaveFileName(&parameters));
+  REQUIRE(GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
 }

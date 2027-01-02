@@ -1,5 +1,7 @@
 #include "private/backend.h"
 #include "private/font_mapping.h"
+#include <undos/abi.h>
+#include <undoscrt/process.h>
 #include <userspace.h>
 
 static uint32_t native_window_style(uint32_t style) {
@@ -292,6 +294,10 @@ uint32_t ui_backend_tick_ms(void) {
 }
 
 void ui_backend_sleep(uint32_t ms) {
+  if (!ms) {
+    (void)UD_SYS_YieldThreadV1();
+    return;
+  }
   static HANDLE never;
   if (!never && UD_SYS_CreateEventV1(EventFlags_ManualReset, &never) != SyscallReturnCode_OKAY)
     never = 0;
@@ -327,8 +333,43 @@ uint32_t ui_backend_file_create(const char *path, uint32_t *handle) {
   return status;
 }
 
+uint32_t ui_backend_file_open_mode(const char *path, uint32_t mode, uint32_t *handle) {
+  HANDLE opened = 0;
+  const uint32_t flags = (mode & UI_FILE_READ ? FileOpenMode_Read : 0) |
+                         (mode & UI_FILE_WRITE ? FileOpenMode_Write : 0) |
+                         (mode & UI_FILE_CREATE ? FileOpenMode_Create : 0) |
+                         (mode & UI_FILE_EXCLUSIVE ? FileOpenMode_Exclusive : 0);
+  uint32_t status = UD_SYS_OpenV1(path, flags, &opened);
+  if (status == SyscallReturnCode_OKAY) *handle = opened;
+  return status;
+}
+
+uint32_t ui_backend_file_seek(uint32_t handle, int64_t offset, uint32_t origin, uint64_t *position) {
+  return UD_SYS_SeekV1(handle, offset, (enum FileSeekOrigin)origin, position);
+}
+
+uint32_t ui_backend_file_set_end(uint32_t handle, uint64_t end) {
+  return UD_SYS_SetEndOfFileByHandleV1(handle, end);
+}
+
 uint32_t ui_backend_file_read(uint32_t handle, void *buffer, uint32_t *size) {
   return UD_SYS_ReadV1(handle, buffer, size);
+}
+
+_Static_assert(UI_SERIAL_CONFIGURE == IoControlCode_SerialConfigure &&
+               UI_SERIAL_GET_STATUS == IoControlCode_SerialGetStatus &&
+               UI_SERIAL_PURGE == IoControlCode_SerialPurge &&
+               UI_SERIAL_FLOW_XON_XOFF == SerialFlowMode_XonXoff, "serial control codes");
+_Static_assert(sizeof(UiSerialConfig) == sizeof(struct IoctlSerialConfig) &&
+               sizeof(UiSerialStatus) == sizeof(struct IoctlSerialStatus) &&
+               sizeof(struct IoctlSerialTimeouts) == 20, "serial payloads");
+
+uint32_t ui_backend_device_control(uint32_t handle, uint32_t code, const void *input,
+                                   uint32_t input_size, void *output, uint32_t *output_size) {
+  uint32_t length = output_size ? *output_size : 0;
+  const uint32_t status = UD_SYS_ControlV1(handle, code, input, input_size, output, &length);
+  if (output_size) *output_size = length;
+  return status;
 }
 
 uint32_t ui_backend_file_write(uint32_t handle, const void *buffer, uint32_t size,
@@ -340,8 +381,17 @@ uint32_t ui_backend_file_sync(uint32_t handle) { return UD_SYS_SyncV1(handle); }
 
 uint32_t ui_backend_file_close(uint32_t handle) { return UD_SYS_CloseV1(handle); }
 
+/* Zero is a valid kernel handle, but Win32 programs read it as failure. An
+   event that is never closed occupies it, so that a handle made next is not
+   zero. */
+static void occupy_zero_handle(void) {
+  HANDLE event = 0;
+  if (UD_SYS_CreateEventV1(0, &event) == SyscallReturnCode_OKAY && event) (void)UD_SYS_CloseV1(event);
+}
+
 uint32_t ui_backend_create_thread(uintptr_t entry, uintptr_t parameter, uint32_t stackSize,
                                   uint32_t *handle, uint32_t *threadId) {
+  occupy_zero_handle();
   HANDLE created = 0;
   uint32_t id = 0;
   uint32_t status = UD_SYS_CreateThreadV1(entry, parameter, stackSize, &created, &id);
@@ -362,6 +412,14 @@ uint32_t ui_backend_thread_exit_code(uint32_t handle, uint32_t *code) {
   return UD_SYS_GetExitCodeThreadV1(handle, code);
 }
 
+uint32_t ui_backend_set_thread_priority(uint32_t handle, int32_t priority) {
+  return UD_SYS_SetThreadPriorityV1(handle, priority);
+}
+
+uint32_t ui_backend_thread_priority(uint32_t handle, int32_t *priority) {
+  return UD_SYS_GetThreadPriorityV1(handle, priority);
+}
+
 uint32_t ui_backend_current_thread_id(void) {
   uint32_t id = 0;
   (void)UD_SYS_GetCurrentThreadIdV1(&id);
@@ -372,10 +430,91 @@ uint32_t ui_backend_wait_object(uint32_t handle, uint32_t timeoutMs) {
   return UD_SYS_WaitForObjectV1(handle, timeoutMs);
 }
 
+_Static_assert(UI_STATUS_ABANDONED == SyscallReturnCode_ABANDONED, "abandoned status");
+
+uint32_t ui_backend_create_mutex(const char *name, uint32_t initialOwner, uint32_t *handle, uint32_t *existed) {
+  HANDLE created = 0;
+  occupy_zero_handle();
+  uint32_t status = UD_SYS_CreateMutexV1(name, initialOwner, &created, existed);
+  if (status == SyscallReturnCode_OKAY) *handle = created;
+  return status;
+}
+uint32_t ui_backend_open_mutex(const char *name, uint32_t *handle) {
+  HANDLE opened = 0;
+  occupy_zero_handle();
+  uint32_t status = UD_SYS_OpenMutexV1(name, &opened);
+  if (status == SyscallReturnCode_OKAY) *handle = opened;
+  return status;
+}
+uint32_t ui_backend_release_mutex(uint32_t handle) { return UD_SYS_ReleaseMutexV1(handle); }
+
+int ui_backend_module(uint32_t index, UiModule *module) {
+  const UnDOSModuleTableV1 *table = crt_module_table();
+  if (!table || index >= table->count) return 0;
+  const UnDOSModuleV1 *from = (const UnDOSModuleV1 *)table->modules + index;
+  *module = (UiModule){from->base, from->bias, (const char *)from->path, (const UiSymbol *)from->symbols,
+                       from->symbol_count, (const char *)from->strings, from->strings_size};
+  return 1;
+}
+
+_Static_assert(UI_LOAD_OK == UNDOS_LOAD_OKAY && UI_LOAD_BUSY == UNDOS_LOAD_BUSY, "loader results differ");
+
+uint32_t ui_backend_load_module(const char *path, uintptr_t *base) {
+  const UnDOSModuleTableV1 *table = crt_module_table();
+  uint32_t address = 0;
+  const uint32_t result = ((uint32_t (*)(const char *, uint32_t *))table->load)(path, &address);
+  *base = address;
+  return result;
+}
+uint32_t ui_backend_unload_module(uintptr_t base) {
+  return ((uint32_t (*)(uint32_t))crt_module_table()->unload)(base);
+}
+
+uint32_t ui_backend_current_process_id(void) {
+  uint32_t id = 0;
+  (void)UD_SYS_GetCurrentProcessIdV1(&id);
+  return id;
+}
+void ui_backend_exit_process(uint32_t code) { crt_immediate_exit((int)code); }
+uint32_t ui_backend_terminate_process(uint32_t handle, uint32_t code) {
+  return UD_SYS_TerminateProcessV1(handle, code);
+}
+
+uint32_t ui_backend_processor_count(void) {
+  struct TaskSnapshotHeaderV1 header = {0};
+  uint32_t cpus = 0, processes = 0, names = 0, needCpus = 0, needProcesses = 0, needNames = 0;
+  uint32_t gotCpus = 0, gotProcesses = 0, gotNames = 0;
+  const uint32_t status = UD_SYS_GetTaskSnapshotV1(1, NULL, &cpus, NULL, &processes, NULL, &names, &header,
+      &needCpus, &needProcesses, &needNames, &gotCpus, &gotProcesses, &gotNames);
+  return status == SyscallReturnCode_OKAY && needCpus ? needCpus : 1;
+}
+
+/* Which of these EFLAGS bits can be changed: a 386 has no AC (bit 18), and
+   the ID bit (21) tells whether there is a CPUID instruction. */
+static uint32_t changeable_flags(uint32_t bits) {
+  uint32_t before, after;
+  __asm__ volatile("pushfl; popl %0; movl %0, %1; xorl %2, %1; pushl %1; popfl;"
+                   "pushfl; popl %1; pushl %0; popfl"
+                   : "=&r"(before), "=&r"(after) : "r"(bits) : "cc", "memory");
+  return (before ^ after) & bits;
+}
+uint32_t ui_backend_processor_signature(void) {
+  if (!changeable_flags(1u << 18)) return 3u << 8;
+  if (!changeable_flags(1u << 21)) return 4u << 8;
+  uint32_t eax = 1, ebx, ecx = 0, edx;
+  __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+  return eax;
+}
+
+uint32_t ui_backend_find_window(const char *className, const char *title, uint32_t *window) {
+  return UD_SYS_FindWindowV1(className ? className : "", title ? title : "", title != NULL, window);
+}
+
 uint32_t ui_backend_create_event(uint32_t manualReset, uint32_t initialState, uint32_t *handle) {
   HANDLE created = 0;
   uint32_t flags = (manualReset ? EventFlags_ManualReset : 0) |
                    (initialState ? EventFlags_InitialState : 0);
+  occupy_zero_handle();
   uint32_t status = UD_SYS_CreateEventV1(flags, &created);
   if (status == SyscallReturnCode_OKAY) *handle = created;
   return status;

@@ -31,15 +31,14 @@ public:
     // Restart after each callback: callbacks may register more callbacks.
     for (size_t i = count; i > 0;) {
       auto &entry = entries[--i];
-      if ((!entry.function && !entry.plain) || (dso && entry.dso != dso)) continue;
+      if (dso && entry.dso != dso) continue;
       const Entry call = entry;
-      entry.function = nullptr;
-      entry.plain = nullptr;
+      // Close the gap: libraries can come and go many times before exit.
+      for (--count; i < count; ++i) entries[i] = entries[i + 1];
       if (call.plain) call.plain();
       else call.function(call.argument);
       i = count;
     }
-    while (count && !entries[count - 1].function && !entries[count - 1].plain) --count;
   }
 };
 }

@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,19 +24,27 @@ def main():
         stdin stdout stderr fopen fclose fflush setvbuf setbuf feof ferror clearerr
         fgetc getc getchar ungetc fgets fputc putc putchar fputs puts fread fwrite fseek ftell
         printf fprintf vprintf vfprintf snprintf vsnprintf perror
-        isdigit isprint isspace tolower toupper
+        sprintf vsprintf sscanf vsscanf rewind flockfile funlockfile
+        isalnum isalpha iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit
+        tolower toupper strcoll strxfrm div ldiv rand srand qsort bsearch
+        time clock difftime gmtime localtime mktime asctime ctime strftime
         stat mkdir remove rename opendir readdir closedir
         exit _Exit atexit __cxa_atexit __cxa_finalize __dso_handle environ
     """.split()
     flags = ["-fno-builtin", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
-             f"-I{crt / 'libc/include'}", f"-I{crt / 'include'}",
+             f"-I{crt / 'include'}",
              f"-I{root / 'undos-abi/include'}",
              *[f"-D{name}=undos_test_{name}" for name in symbols]]
     sources = [crt / "heap.c", crt / "string.c",
-               *[crt / "libc" / f"{name}.c" for name in ("stdlib", "string", "strings", "stdio", "format", "ctype", "filesystem")],
-               root / "userspace-base/SDK/tests/libc-backend.c"]
+               *[crt / "libc" / f"{name}.c" for name in ("stdlib", "string", "strings", "stdio", "format", "scan", "time", "thread", "ctype", "filesystem")],
+               root / "userspace-base/SDK/tests/libc-backend.c",
+               root / "userspace-base/SDK/tests/libc-threads.c"]
     with tempfile.TemporaryDirectory(prefix="undos-libc-") as directory:
         build = Path(directory)
+        # setjmp.h describes the i386 assembly, so the host test uses the host's.
+        headers = build / "libc-include"
+        shutil.copytree(crt / "libc/include", headers, ignore=shutil.ignore_patterns("setjmp.h"))
+        flags.append(f"-I{headers}")
         generated = build / "generated"
         subprocess.run([sys.executable, str(root / "undos-abi/tools/create-syscalls.py"),
                         str(root / "undos-abi/IDL/syscalls.txt"),

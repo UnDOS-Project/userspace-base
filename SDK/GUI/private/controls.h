@@ -15,7 +15,8 @@ typedef enum ControlKind {
   CONTROL_STATIC,
   CONTROL_EDIT,
   CONTROL_LISTBOX,
-  CONTROL_SCROLLBAR
+  CONTROL_SCROLLBAR,
+  CONTROL_COMBOBOX
 } ControlKind;
 
 typedef struct ListItem {
@@ -58,6 +59,15 @@ typedef struct ControlRecord {
   int top;
   int anchorIndex;
   UINT itemHeight;
+  /* COMBOBOX: its parts, and the list height with borders. */
+  uint32_t edit;
+  uint32_t list;
+  LONG listHeight;
+  BOOL dropped;
+  BOOL refocus; /* the field gets the focus back from the list */
+  int before; /* selection when the list opened */
+  /* EDIT and LISTBOX inside a COMBOBOX: the combo box. */
+  uint32_t owner;
 } ControlRecord;
 
 ControlRecord *ui_control(HWND window);
@@ -84,6 +94,12 @@ LRESULT CALLBACK ui_button_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ui_static_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ui_edit_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ui_listbox_proc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK ui_combobox_proc(HWND, UINT, WPARAM, LPARAM);
+void ui_combobox_part_notify(HWND combo, HWND part, UINT code);
+/* TRUE when the combo box used a key typed into its edit part. */
+BOOL ui_combobox_key(HWND combo, WPARAM key);
+/* Keys typed while the drop-down list has the focus. */
+void ui_combobox_list_input(HWND combo, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK ui_scrollbar_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ui_dialog_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK ui_mdiclient_proc(HWND, UINT, WPARAM, LPARAM);

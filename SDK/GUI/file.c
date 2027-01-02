@@ -698,3 +698,143 @@ void ui_file_reset(void) {
     if (finds[i].used) (void)ui_backend_file_close(finds[i].directory);
   memset(finds, 0, sizeof(finds));
 }
+
+/* File handles are kernel handles, so CloseHandle and waits work on them. */
+static BOOL file_status(uint32_t status) {
+  if (status == UI_STATUS_OK) return TRUE;
+  ui_core_failure(status, status == UI_STATUS_INVALID_ARGUMENT ? ERROR_INVALID_HANDLE
+                                                               : ui_core_error_from_status(status));
+  return FALSE;
+}
+
+HANDLE CreateFile(LPCSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
+                  DWORD disposition, DWORD flags, HANDLE templateFile) {
+  (void)share;
+  (void)security;
+  (void)templateFile;
+  char native[UI_UNDOS_PATH];
+  if (flags & FILE_FLAG_OVERLAPPED) {
+    ui_core_failure(UI_STATUS_UNSUPPORTED, ERROR_CALL_NOT_IMPLEMENTED);
+    return INVALID_HANDLE_VALUE;
+  }
+  uint32_t mode = (access & GENERIC_READ ? UI_FILE_READ : 0u) |
+                  (access & GENERIC_WRITE ? UI_FILE_WRITE : 0u);
+  if (!mode || disposition < CREATE_NEW || disposition > TRUNCATE_EXISTING ||
+      (disposition != OPEN_EXISTING && !(mode & UI_FILE_WRITE))) {
+    (void)fail(ERROR_INVALID_PARAMETER);
+    return INVALID_HANDLE_VALUE;
+  }
+  if (!undos_path(path, native)) return INVALID_HANDLE_VALUE;
+  const BOOL creates = disposition != OPEN_EXISTING && disposition != TRUNCATE_EXISTING;
+  BOOL present = FALSE;
+  if (creates) {
+    uint32_t attributes = 0;
+    present = exists(native, &attributes);
+    if (present && disposition == CREATE_NEW) {
+      (void)fail(ERROR_FILE_EXISTS);
+      return INVALID_HANDLE_VALUE;
+    }
+    if (present && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      (void)fail(ERROR_ACCESS_DENIED);
+      return INVALID_HANDLE_VALUE;
+    }
+    if (!present) mode |= UI_FILE_CREATE;
+    if (disposition == CREATE_NEW) mode |= UI_FILE_EXCLUSIVE;
+  }
+  uint32_t handle = 0;
+  uint32_t status = ui_backend_file_open_mode(native, mode, &handle);
+  if (status != UI_STATUS_OK) {
+    ui_core_failure(status, status == UI_STATUS_NOT_FOUND ? missing_error(native)
+                                                          : ui_core_error_from_status(status));
+    return INVALID_HANDLE_VALUE;
+  }
+  if ((present && disposition == CREATE_ALWAYS) || disposition == TRUNCATE_EXISTING) {
+    status = ui_backend_file_set_end(handle, 0);
+    if (status != UI_STATUS_OK) {
+      (void)ui_backend_file_close(handle);
+      ui_core_failure(status, ui_core_error_from_status(status));
+      return INVALID_HANDLE_VALUE;
+    }
+  }
+  /* As in Win32, a successful call reports whether the file was there. */
+  SetLastError(present ? ERROR_ALREADY_EXISTS : 0);
+  return (HANDLE)handle;
+}
+
+BOOL ReadFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped) {
+  if (read) *read = 0;
+  if (!read || overlapped || (size && !buffer)) return fail(ERROR_INVALID_PARAMETER);
+  DWORD done = 0;
+  while (done < size) {
+    uint32_t length = size - done;
+    const uint32_t status = ui_backend_file_read((uint32_t)file, (char *)buffer + done, &length);
+    if (status != UI_STATUS_OK) {
+      if (done) break; /* report what arrived; the next call reports the error */
+      return file_status(status);
+    }
+    done += length;
+    /* A device read returns what is available; a file read fills the buffer. */
+    uint64_t position = 0;
+    if (!length || (done < size &&
+        ui_backend_file_seek((uint32_t)file, 0, FILE_CURRENT, &position) != UI_STATUS_OK)) break;
+  }
+  *read = done;
+  return TRUE;
+}
+
+BOOL WriteFile(HANDLE file, LPCVOID buffer, DWORD size, LPDWORD written, LPOVERLAPPED overlapped) {
+  if (written) *written = 0;
+  if (!written || overlapped || (size && !buffer)) return fail(ERROR_INVALID_PARAMETER);
+  while (*written < size) {
+    uint32_t length = 0;
+    const uint32_t status = ui_backend_file_write((uint32_t)file, (const char *)buffer + *written,
+                                                  size - *written, &length);
+    if (status != UI_STATUS_OK) return file_status(status);
+    if (!length) break; /* the caller sees a short count, e.g. after a timeout */
+    *written += length;
+  }
+  return TRUE;
+}
+
+DWORD SetFilePointer(HANDLE file, LONG distance, LONG *distanceHigh, DWORD method) {
+  if (method > FILE_END) {
+    (void)fail(ERROR_INVALID_PARAMETER);
+    return INVALID_SET_FILE_POINTER;
+  }
+  const int64_t offset = distanceHigh
+      ? (int64_t)(((uint64_t)(uint32_t)*distanceHigh << 32) | (uint32_t)distance) : distance;
+  uint64_t position = 0;
+  const uint32_t status = ui_backend_file_seek((uint32_t)file, offset, method, &position);
+  if (status != UI_STATUS_OK) {
+    (void)file_status(status);
+    return INVALID_SET_FILE_POINTER;
+  }
+  if (distanceHigh) *distanceHigh = (LONG)(uint32_t)(position >> 32);
+  SetLastError(0);
+  return (DWORD)position;
+}
+
+BOOL SetEndOfFile(HANDLE file) {
+  uint64_t position = 0;
+  if (!file_status(ui_backend_file_seek((uint32_t)file, 0, FILE_CURRENT, &position))) return FALSE;
+  return file_status(ui_backend_file_set_end((uint32_t)file, position));
+}
+
+DWORD GetFileSize(HANDLE file, LPDWORD sizeHigh) {
+  UiFileInfo info = {0};
+  uint32_t status = ui_backend_file_information((uint32_t)file, &info);
+  if (status == UI_STATUS_ACCESS_DENIED) {
+    /* The kernel reports file information to readers only. */
+    uint64_t position = 0, restored = 0;
+    status = ui_backend_file_seek((uint32_t)file, 0, FILE_CURRENT, &position);
+    if (status == UI_STATUS_OK) status = ui_backend_file_seek((uint32_t)file, 0, FILE_END, &info.size);
+    if (status == UI_STATUS_OK)
+      status = ui_backend_file_seek((uint32_t)file, (int64_t)position, FILE_BEGIN, &restored);
+  }
+  if (!file_status(status)) return INVALID_FILE_SIZE;
+  if (sizeHigh) *sizeHigh = (DWORD)(info.size >> 32);
+  SetLastError(0);
+  return (DWORD)info.size;
+}
+
+BOOL FlushFileBuffers(HANDLE file) { return file_status(ui_backend_file_sync((uint32_t)file)); }

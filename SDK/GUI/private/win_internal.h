@@ -186,6 +186,8 @@ BOOL valid_color(COLORREF color);
 COLORREF set_dc_color(HDC handle, COLORREF color, BOOL foreground);
 
 void ui_gdi_reset(void);
+/* GetObject for created fonts; -1 when the handle is not one. */
+int ui_gdi_get_font(uintptr_t handle, int size, void *buffer);
 void ui_bitmap_reset(void);
 void ui_resource_reset(void);
 /* Bitmap handles for SelectObject/DeleteObject in gdi.c. */

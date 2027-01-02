@@ -28,11 +28,17 @@ typedef HANDLE *LPHANDLE, *PHANDLE;
 #define ERROR_SHARING_VIOLATION 32
 #define ERROR_FILE_EXISTS 80
 #define ERROR_INVALID_NAME 123
+#define ERROR_MOD_NOT_FOUND 126
+#define ERROR_PROC_NOT_FOUND 127
+#define ERROR_BAD_EXE_FORMAT 193
 #define ERROR_DIR_NOT_EMPTY 145
 #define ERROR_ALREADY_EXISTS 183
 #define ERROR_FILENAME_EXCED_RANGE 206
 #define ERROR_DIRECTORY 267
 #define ERROR_BAD_LENGTH 24
+#define ERROR_NOT_OWNER 288
+#define ERROR_TOO_MANY_POSTS 298
+#define ERROR_NEGATIVE_SEEK 131
 
 #define FILE_ATTRIBUTE_READONLY 0x00000001
 #define FILE_ATTRIBUTE_HIDDEN 0x00000002
@@ -138,6 +144,48 @@ LONG CompareFileTime(const FILETIME *first, const FILETIME *second);
 BOOL DosDateTimeToFileTime(WORD date, WORD time, LPFILETIME fileTime);
 BOOL FileTimeToDosDateTime(const FILETIME *fileTime, WORD *date, WORD *time);
 
+/* File handles. CreateFile takes file paths and device paths such as
+   "/Device/Serial0". Share modes are ignored and FILE_FLAG_OVERLAPPED is
+   rejected: all I/O is synchronous. ReadFile returns TRUE with 0 bytes at the
+   end of a file. The FAT driver accepts sequential writes to new or emptied
+   files only, so a write after SetFilePointer can fail. */
+typedef struct _SECURITY_ATTRIBUTES {
+  DWORD nLength;
+  LPVOID lpSecurityDescriptor;
+  BOOL bInheritHandle;
+} SECURITY_ATTRIBUTES, *LPSECURITY_ATTRIBUTES;
+typedef struct _OVERLAPPED {
+  uintptr_t Internal;
+  uintptr_t InternalHigh;
+  DWORD Offset;
+  DWORD OffsetHigh;
+  HANDLE hEvent;
+} OVERLAPPED, *LPOVERLAPPED;
+#define GENERIC_READ 0x80000000u
+#define GENERIC_WRITE 0x40000000u
+#define FILE_SHARE_READ 0x00000001
+#define FILE_SHARE_WRITE 0x00000002
+#define FILE_SHARE_DELETE 0x00000004
+#define CREATE_NEW 1
+#define CREATE_ALWAYS 2
+#define OPEN_EXISTING 3
+#define OPEN_ALWAYS 4
+#define TRUNCATE_EXISTING 5
+#define FILE_FLAG_OVERLAPPED 0x40000000u
+#define FILE_BEGIN 0
+#define FILE_CURRENT 1
+#define FILE_END 2
+#define INVALID_SET_FILE_POINTER ((DWORD)-1)
+#define INVALID_FILE_SIZE ((DWORD)-1)
+HANDLE CreateFile(LPCSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
+                  DWORD disposition, DWORD flags, HANDLE templateFile);
+BOOL ReadFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped);
+BOOL WriteFile(HANDLE file, LPCVOID buffer, DWORD size, LPDWORD written, LPOVERLAPPED overlapped);
+DWORD SetFilePointer(HANDLE file, LONG distance, LONG *distanceHigh, DWORD method);
+BOOL SetEndOfFile(HANDLE file);
+DWORD GetFileSize(HANDLE file, LPDWORD sizeHigh);
+BOOL FlushFileBuffers(HANDLE file);
+
 /* Current directory. It lives in the SDK, per process; relative paths and
    "." / ".." components resolve against it. */
 DWORD GetCurrentDirectory(DWORD size, LPSTR buffer);
@@ -203,20 +251,63 @@ SIZE_T HeapSize(HANDLE heap, DWORD flags, LPCVOID memory);
 #define FillMemory(destination, length, fill) memset((destination), (fill), (length))
 #define ZeroMemory(destination, length) memset((destination), 0, (length))
 
-/* Threads and synchronisation. Thread and event handles are kernel handles.
+/* Modules. HINSTANCE and HMODULE are the address a module is loaded at; the
+   SDK itself is part of the program, not a module. GetProcAddress finds
+   exported symbols by name; ordinals do not exist. LoadLibrary loads an UnDOS
+   shared library (.so), which has constructors and destructors, not DllMain. */
+typedef HINSTANCE HMODULE;
+typedef intptr_t(WINAPI *FARPROC)(void);
+HMODULE GetModuleHandle(LPCSTR name); /* NULL: the program */
+DWORD GetModuleFileName(HMODULE module, LPSTR path, DWORD size);
+FARPROC GetProcAddress(HMODULE module, LPCSTR name);
+HMODULE LoadLibrary(LPCSTR name);
+BOOL FreeLibrary(HMODULE module);
+
+/* Processes and the system. GetCurrentProcess is a constant that only
+   TerminateProcess accepts. TerminateProcess runs no exit code, and buffered
+   output is lost. */
+DWORD GetCurrentProcessId(void);
+HANDLE GetCurrentProcess(void);
+BOOL TerminateProcess(HANDLE process, UINT code);
+#define PROCESSOR_ARCHITECTURE_INTEL 0
+#define PROCESSOR_INTEL_386 386
+#define PROCESSOR_INTEL_486 486
+#define PROCESSOR_INTEL_PENTIUM 586
+typedef struct _SYSTEM_INFO {
+  __extension__ union {
+    DWORD dwOemId;
+    __extension__ struct {
+      WORD wProcessorArchitecture;
+      WORD wReserved;
+    };
+  };
+  DWORD dwPageSize;
+  LPVOID lpMinimumApplicationAddress;
+  LPVOID lpMaximumApplicationAddress;
+  DWORD dwActiveProcessorMask;
+  DWORD dwNumberOfProcessors;
+  DWORD dwProcessorType;
+  DWORD dwAllocationGranularity;
+  WORD wProcessorLevel;
+  WORD wProcessorRevision;
+} SYSTEM_INFO, *LPSYSTEM_INFO;
+void GetSystemInfo(LPSYSTEM_INFO info);
+
+/* Threads and synchronisation. Thread, event and named mutex handles are kernel
+   handles; unnamed mutexes and semaphores are SDK objects, private to the
+   process. Other programs can open a named mutex, and it is released with
+   WAIT_ABANDONED when its owner thread exits; an unnamed one is not.
+   WaitForMultipleObjects polls about every 10 ms while nothing is signalled.
    GetLastError is per process, not per thread. */
 #define INFINITE 0xFFFFFFFFu
 #define WAIT_OBJECT_0 0x00000000u
 #define WAIT_ABANDONED 0x00000080u
+#define WAIT_ABANDONED_0 WAIT_ABANDONED
 #define WAIT_TIMEOUT 0x00000102u
 #define WAIT_FAILED 0xFFFFFFFFu
 #define STILL_ACTIVE 0x00000103u
 #define CREATE_SUSPENDED 0x00000004u
-typedef struct _SECURITY_ATTRIBUTES {
-  DWORD nLength;
-  LPVOID lpSecurityDescriptor;
-  BOOL bInheritHandle;
-} SECURITY_ATTRIBUTES, *LPSECURITY_ATTRIBUTES;
+#define MAXIMUM_WAIT_OBJECTS 64
 typedef DWORD(WINAPI *LPTHREAD_START_ROUTINE)(LPVOID parameter);
 typedef struct _CRITICAL_SECTION {
   LONG LockCount;
@@ -229,8 +320,36 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES attributes, SIZE_T stackSize,
                     DWORD flags, LPDWORD threadId);
 void ExitThread(DWORD code) __attribute__((noreturn));
 BOOL GetExitCodeThread(HANDLE thread, LPDWORD code);
+/* A constant that means the calling thread in whichever thread uses it.
+   GetExitCodeThread, the priority calls and the waits accept it; closing it
+   has no effect. */
+HANDLE GetCurrentThread(void);
+#define THREAD_PRIORITY_IDLE (-15)
+#define THREAD_PRIORITY_LOWEST (-2)
+#define THREAD_PRIORITY_BELOW_NORMAL (-1)
+#define THREAD_PRIORITY_NORMAL 0
+#define THREAD_PRIORITY_ABOVE_NORMAL 1
+#define THREAD_PRIORITY_HIGHEST 2
+#define THREAD_PRIORITY_TIME_CRITICAL 15
+#define THREAD_PRIORITY_ERROR_RETURN 0x7FFFFFFF
+/* A ready thread runs before every lower one in the system. One that has been
+   kept waiting for about 500 ms still gets a turn. Other values fail. */
+BOOL SetThreadPriority(HANDLE thread, int priority);
+int GetThreadPriority(HANDLE thread);
 DWORD GetCurrentThreadId(void);
 DWORD WaitForSingleObject(HANDLE handle, DWORD milliseconds);
+DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD milliseconds);
+HANDLE CreateMutex(LPSECURITY_ATTRIBUTES attributes, BOOL initialOwner, LPCSTR name);
+#define SYNCHRONIZE 0x00100000u
+#define MUTEX_MODIFY_STATE 0x0001u
+#define MUTEX_ALL_ACCESS 0x001F0001u
+/* The access is not limited by `access`, and `inherit` has no effect. */
+HANDLE OpenMutex(DWORD access, BOOL inherit, LPCSTR name);
+BOOL ReleaseMutex(HANDLE mutex);
+HANDLE CreateSemaphore(LPSECURITY_ATTRIBUTES attributes, LONG initialCount, LONG maximumCount, LPCSTR name);
+BOOL ReleaseSemaphore(HANDLE semaphore, LONG count, LONG *previousCount);
+/* Sleep(0) gives the CPU to another ready thread, of any priority, and returns
+   at once when there is none. */
 void Sleep(DWORD milliseconds);
 HANDLE CreateEvent(LPSECURITY_ATTRIBUTES attributes, BOOL manualReset,
                    BOOL initialState, LPCSTR name);
@@ -254,6 +373,116 @@ static inline LONG InterlockedExchange(LONG volatile *target, LONG value) {
 static inline LONG InterlockedCompareExchange(LONG volatile *target, LONG value, LONG comparand) {
   return UndosInterlockedCompareExchange(target, value, comparand);
 }
+
+/* value * numerator / denominator, rounded; -1 on overflow or division by 0. */
+int MulDiv(int value, int numerator, int denominator);
+
+/* Serial ports: handles from CreateFile("/Device/Serial0", ...). Timeouts
+   and line settings belong to the device and outlive the handle. SetCommState
+   fails for what the driver cannot do: 1.5 stop bits, mark and space parity,
+   DSR/DTR handshaking, one-way flow control and other XON/XOFF characters.
+   XonLim, XoffLim, fErrorChar, fNull and fAbortOnError are ignored. */
+#define NOPARITY 0
+#define ODDPARITY 1
+#define EVENPARITY 2
+#define MARKPARITY 3
+#define SPACEPARITY 4
+#define ONESTOPBIT 0
+#define ONE5STOPBITS 1
+#define TWOSTOPBITS 2
+#define DTR_CONTROL_DISABLE 0
+#define DTR_CONTROL_ENABLE 1
+#define DTR_CONTROL_HANDSHAKE 2
+#define RTS_CONTROL_DISABLE 0
+#define RTS_CONTROL_ENABLE 1
+#define RTS_CONTROL_HANDSHAKE 2
+#define RTS_CONTROL_TOGGLE 3
+#define SETXOFF 1
+#define SETXON 2
+#define SETRTS 3
+#define CLRRTS 4
+#define SETDTR 5
+#define CLRDTR 6
+#define SETBREAK 8
+#define CLRBREAK 9
+#define MS_CTS_ON 0x0010u
+#define MS_DSR_ON 0x0020u
+#define MS_RING_ON 0x0040u
+#define MS_RLSD_ON 0x0080u
+#define PURGE_TXABORT 0x0001
+#define PURGE_RXABORT 0x0002
+#define PURGE_TXCLEAR 0x0004
+#define PURGE_RXCLEAR 0x0008
+#define CE_RXOVER 0x0001
+#define CE_OVERRUN 0x0002
+#define CE_RXPARITY 0x0004
+#define CE_FRAME 0x0008
+#define CE_BREAK 0x0010
+#define MAXDWORD 0xFFFFFFFFu
+typedef struct _DCB {
+  DWORD DCBlength;
+  DWORD BaudRate;
+  DWORD fBinary : 1;
+  DWORD fParity : 1;
+  DWORD fOutxCtsFlow : 1;
+  DWORD fOutxDsrFlow : 1;
+  DWORD fDtrControl : 2;
+  DWORD fDsrSensitivity : 1;
+  DWORD fTXContinueOnXoff : 1;
+  DWORD fOutX : 1;
+  DWORD fInX : 1;
+  DWORD fErrorChar : 1;
+  DWORD fNull : 1;
+  DWORD fRtsControl : 2;
+  DWORD fAbortOnError : 1;
+  DWORD fDummy2 : 17;
+  WORD wReserved;
+  WORD XonLim;
+  WORD XoffLim;
+  BYTE ByteSize;
+  BYTE Parity;
+  BYTE StopBits;
+  char XonChar;
+  char XoffChar;
+  char ErrorChar;
+  char EofChar;
+  char EvtChar;
+  WORD wReserved1;
+} DCB, *LPDCB;
+typedef struct _COMMTIMEOUTS {
+  DWORD ReadIntervalTimeout;
+  DWORD ReadTotalTimeoutMultiplier;
+  DWORD ReadTotalTimeoutConstant;
+  DWORD WriteTotalTimeoutMultiplier;
+  DWORD WriteTotalTimeoutConstant;
+} COMMTIMEOUTS, *LPCOMMTIMEOUTS;
+typedef struct _COMSTAT {
+  DWORD fCtsHold : 1;
+  DWORD fDsrHold : 1;
+  DWORD fRlsdHold : 1;
+  DWORD fXoffHold : 1;
+  DWORD fXoffSent : 1;
+  DWORD fEof : 1;
+  DWORD fTxim : 1;
+  DWORD fReserved : 25;
+  DWORD cbInQue;
+  DWORD cbOutQue;
+} COMSTAT, *LPCOMSTAT;
+BOOL GetCommState(HANDLE file, LPDCB dcb);
+BOOL SetCommState(HANDLE file, LPDCB dcb);
+BOOL GetCommTimeouts(HANDLE file, LPCOMMTIMEOUTS timeouts);
+BOOL SetCommTimeouts(HANDLE file, LPCOMMTIMEOUTS timeouts);
+/* SETXON and SETXOFF are not supported. */
+BOOL EscapeCommFunction(HANDLE file, DWORD function);
+BOOL SetCommBreak(HANDLE file);
+BOOL ClearCommBreak(HANDLE file);
+BOOL GetCommModemStatus(HANDLE file, LPDWORD status);
+/* A write in progress ends early on PURGE_TXCLEAR or PURGE_TXABORT. A blocked
+   ReadFile is not ended by PURGE_RXABORT; use read timeouts. */
+BOOL PurgeComm(HANDLE file, DWORD flags);
+BOOL ClearCommError(HANDLE file, LPDWORD errors, LPCOMSTAT status);
+/* The queue sizes are fixed; the sizes here are only a recommendation. */
+BOOL SetupComm(HANDLE file, DWORD inputQueue, DWORD outputQueue);
 
 /* Shell */
 #define SE_ERR_FNF 2

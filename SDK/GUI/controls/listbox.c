@@ -508,6 +508,11 @@ LRESULT CALLBACK ui_listbox_proc(HWND window, UINT message, WPARAM wParam,
   ControlRecord *control = ui_control(window);
   if (!control) return DefWindowProc(window, message, wParam, lParam);
   const DWORD style = ui_control_style(window);
+  if (control->owner && (message == WM_KEYDOWN || message == WM_SYSKEYDOWN || message == WM_CHAR) &&
+      !GetParent(window)) {
+    ui_combobox_list_input(hwnd_from_value(control->owner), message, wParam, lParam);
+    return 0;
+  }
   switch (message) {
     case WM_PAINT: paint(window, control); return 0;
     case WM_LBUTTONDOWN: return button_down(window, control, lParam, FALSE);

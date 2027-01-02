@@ -304,6 +304,7 @@ def check_gui_headers_and_symbols(sdk, root):
         "ScreenToClient", "MapWindowPoints", "SetWindowPos", "UpdateWindow",
         "IsIconic", "GetDC", "ReleaseDC", "MessageBox", "MessageBeep",
         "CreateThread", "ExitThread", "GetExitCodeThread", "GetCurrentThreadId",
+        "GetCurrentThread", "SetThreadPriority", "GetThreadPriority",
         "WaitForSingleObject", "Sleep", "CreateEvent", "SetEvent", "ResetEvent",
         "CloseHandle", "InitializeCriticalSection", "DeleteCriticalSection",
         "EnterCriticalSection", "TryEnterCriticalSection", "LeaveCriticalSection",

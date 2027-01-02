@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <windows.h>
+#include <commdlg.h>
 #include <undosgui/extensions.h>
 
 #include "private/backend.h"
@@ -586,6 +587,7 @@ void *crt_malloc(size_t size) {
   return std::malloc(size);
 }
 void crt_free(void *memory) { std::free(memory); }
+void crt_thread_exit() {}
 void *crt_realloc(void *memory, size_t size) {
   return std::realloc(memory, size);
 }
@@ -899,10 +901,98 @@ uint32_t ui_backend_thread_exit_code(uint32_t handle, uint32_t *code) {
   *code = exited->second;
   return UI_STATUS_OK;
 }
+struct FakeMutex {
+  std::string name;
+  uint32_t owner = 0, depth = 0;
+  bool abandoned = false;
+};
+std::map<uint32_t, FakeMutex> fakeMutexes;
+std::vector<UiModule> fakeModules;
+std::vector<std::string> fakeLoads;
+std::string fakeLibrary;
+uint32_t fakeLoadResult = UI_LOAD_OK;
+std::map<uint32_t, uint32_t> fakeTerminated;// handle -> exit code once terminated
+uint32_t fakeProcessorSignature = 3u << 8;
+std::string lastFindClass, lastFindTitle;
+bool lastFindHadClass = false, lastFindHadTitle = false;
+uint32_t fakeFoundWindow = 0;
+
+uint32_t ui_backend_open_mutex(const char *name, uint32_t *handle) {
+  for (const auto &entry : fakeMutexes)
+    if (entry.second.name == name) {
+      *handle = entry.first;
+      return UI_STATUS_OK;
+    }
+  return UI_STATUS_NOT_FOUND;
+}
+uint32_t ui_backend_create_mutex(const char *name, uint32_t initialOwner, uint32_t *handle, uint32_t *existed) {
+  *existed = ui_backend_open_mutex(name, handle) == UI_STATUS_OK;
+  if (*existed) return UI_STATUS_OK;
+  *handle = fakeNextKernelHandle++;
+  fakeMutexes[*handle] = {name, initialOwner ? fakeThreadId : 0, initialOwner ? 1u : 0u, false};
+  return UI_STATUS_OK;
+}
+uint32_t ui_backend_release_mutex(uint32_t handle) {
+  const auto mutex = fakeMutexes.find(handle);
+  if (mutex == fakeMutexes.end()) return UI_STATUS_INVALID_ARGUMENT;
+  if (!mutex->second.depth || mutex->second.owner != fakeThreadId) return UI_STATUS_ACCESS_DENIED;
+  --mutex->second.depth;
+  return UI_STATUS_OK;
+}
+int ui_backend_module(uint32_t index, UiModule *module) {
+  if (index >= fakeModules.size()) return 0;
+  *module = fakeModules[index];
+  return 1;
+}
+uint32_t ui_backend_load_module(const char *path, uintptr_t *base) {
+  fakeLoads.emplace_back(path);
+  *base = 0;
+  const auto module = std::find_if(fakeModules.begin(), fakeModules.end(),
+                                   [&](const UiModule &loaded) { return !std::strcmp(loaded.path, path); });
+  if (module != fakeModules.end()) *base = module->base;
+  else if (path != fakeLibrary) return UI_LOAD_NOT_FOUND;
+  else if (!fakeLoadResult) *base = 0x12000000;
+  return *base ? static_cast<uint32_t>(UI_LOAD_OK) : fakeLoadResult;
+}
+uint32_t ui_backend_unload_module(uintptr_t base) { return base == 0x12000000 ? UI_LOAD_OK : UI_LOAD_NOT_FOUND; }
+uint32_t ui_backend_current_process_id(void) { return 12; }
+void ui_backend_exit_process(uint32_t) { std::abort(); }
+uint32_t ui_backend_terminate_process(uint32_t handle, uint32_t code) {
+  if (handle < 0x900) return UI_STATUS_INVALID_ARGUMENT;
+  return fakeTerminated.emplace(handle, code).second ? UI_STATUS_OK : UI_STATUS_ACCESS_DENIED;
+}
+uint32_t ui_backend_processor_count(void) { return 2; }
+uint32_t ui_backend_processor_signature(void) { return fakeProcessorSignature; }
+uint32_t ui_backend_find_window(const char *className, const char *title, uint32_t *window) {
+  lastFindHadClass = className;
+  lastFindHadTitle = title;
+  lastFindClass = className ? className : "";
+  lastFindTitle = title ? title : "";
+  *window = fakeFoundWindow;
+  return fakeFoundWindow ? UI_STATUS_OK : UI_STATUS_NOT_FOUND;
+}
+static std::map<uint32_t, int32_t> fakePriorities;
+uint32_t ui_backend_set_thread_priority(uint32_t handle, int32_t priority) {
+  if (handle != 0xFFFFFFFEu && !fakeThreads.count(handle)) return UI_STATUS_INVALID_ARGUMENT;
+  fakePriorities[handle] = priority;
+  return UI_STATUS_OK;
+}
+uint32_t ui_backend_thread_priority(uint32_t handle, int32_t *priority) {
+  if (handle != 0xFFFFFFFEu && !fakeThreads.count(handle)) return UI_STATUS_INVALID_ARGUMENT;
+  *priority = fakePriorities[handle];
+  return UI_STATUS_OK;
+}
 uint32_t ui_backend_current_thread_id(void) { return fakeThreadId; }
 uint32_t ui_backend_wait_object(uint32_t handle, uint32_t) {
   if (fakeThreads.count(handle))
     return fakeThreadExit.count(handle) ? UI_STATUS_OK : UI_STATUS_TIMEOUT;
+  if (const auto entry = fakeMutexes.find(handle); entry != fakeMutexes.end()) {
+    auto &mutex = entry->second;
+    if (mutex.depth && mutex.owner != fakeThreadId) return UI_STATUS_TIMEOUT;
+    mutex.owner = fakeThreadId;
+    ++mutex.depth;
+    return std::exchange(mutex.abandoned, false) ? UI_STATUS_ABANDONED : UI_STATUS_OK;
+  }
   const auto event = fakeEvents.find(handle);
   if (event == fakeEvents.end()) return UI_STATUS_INVALID_ARGUMENT;
   if (!event->second.signalled) return UI_STATUS_TIMEOUT;
@@ -927,7 +1017,7 @@ uint32_t ui_backend_reset_event(uint32_t handle) {
   return UI_STATUS_OK;
 }
 uint32_t ui_backend_close_handle(uint32_t handle) {
-  if (fakeEvents.erase(handle) || fakeThreads.erase(handle)) return UI_STATUS_OK;
+  if (fakeEvents.erase(handle) || fakeThreads.erase(handle) || fakeMutexes.erase(handle)) return UI_STATUS_OK;
   return UI_STATUS_INVALID_ARGUMENT;
 }
 uint32_t ui_backend_get_dc(uint32_t, uint32_t *dc) {
@@ -962,6 +1052,31 @@ uint32_t ui_backend_file_create(const char *path, uint32_t *handle) {
   fakeFileData[path].clear();
   return ui_backend_file_open(path, handle);
 }
+uint32_t ui_backend_file_open_mode(const char *path, uint32_t mode, uint32_t *handle) {
+  const bool present = fakeFiles.count(path) != 0;
+  if (mode & UI_FILE_CREATE) {
+    if (present && (mode & UI_FILE_EXCLUSIVE)) return UI_STATUS_ALREADY_EXISTS;
+    if (!present) return ui_backend_file_create(path, handle);
+  }
+  return ui_backend_file_open(path, handle);
+}
+uint32_t ui_backend_file_seek(uint32_t handle, int64_t offset, uint32_t origin, uint64_t *position) {
+  auto open = fakeOpen.find(handle);
+  if (open == fakeOpen.end()) return UI_STATUS_INVALID_ARGUMENT;
+  const int64_t base = origin == 0 ? 0 : origin == 1 ? static_cast<int64_t>(fakeOffsets[handle])
+                                                     : static_cast<int64_t>(fakeFiles[open->second].size);
+  if (base + offset < 0) return UI_STATUS_INVALID_SIZE;
+  fakeOffsets[handle] = static_cast<decltype(fakeOffsets)::mapped_type>(base + offset);
+  *position = static_cast<uint64_t>(base + offset);
+  return UI_STATUS_OK;
+}
+uint32_t ui_backend_file_set_end(uint32_t handle, uint64_t end) {
+  auto open = fakeOpen.find(handle);
+  if (open == fakeOpen.end()) return UI_STATUS_INVALID_ARGUMENT;
+  fakeFiles[open->second].size = end;
+  fakeFileData[open->second].resize(static_cast<size_t>(end));
+  return UI_STATUS_OK;
+}
 uint32_t ui_backend_file_read(uint32_t handle, void *buffer, uint32_t *size) {
   if (fakeReadStatus != UI_STATUS_OK) return fakeReadStatus;
   auto open = fakeOpen.find(handle);
@@ -973,6 +1088,58 @@ uint32_t ui_backend_file_read(uint32_t handle, void *buffer, uint32_t *size) {
   if (*size) std::memcpy(buffer, data.data() + offset, *size);
   offset += *size;
   return UI_STATUS_OK;
+}
+constexpr uint32_t kFakeSerialHandle = 0x5E21;
+UiSerialConfig fakeSerialConfig{115200, 8, 1, 0};
+UiSerialStatus fakeSerialStatus{0, 0, 4095, 0, 0, 1, 1};
+UiSerialModem fakeSerialModem{};
+UiSerialPurge fakeSerialPurge{};
+COMMTIMEOUTS fakeSerialTimeouts{};
+uint32_t fakeSerialBreak = 0;
+uint32_t ui_backend_device_control(uint32_t handle, uint32_t code, const void *input,
+                                   uint32_t input_size, void *output, uint32_t *output_size) {
+  if (handle != kFakeSerialHandle) return UI_STATUS_UNSUPPORTED;
+  const auto take = [&](auto &value) {
+    if (input_size != sizeof(value)) return UI_STATUS_INVALID_SIZE;
+    std::memcpy(&value, input, sizeof(value));
+    if (output_size) *output_size = 0;
+    return UI_STATUS_OK;
+  };
+  const auto give = [&](const auto &value) {
+    if (*output_size < sizeof(value)) return UI_STATUS_INVALID_SIZE;
+    std::memcpy(output, &value, sizeof(value));
+    *output_size = sizeof(value);
+    return UI_STATUS_OK;
+  };
+  switch (code) {
+    case UI_SERIAL_CONFIGURE: {
+      UiSerialConfig config{};
+      if (const auto status = take(config); status != UI_STATUS_OK) return status;
+      if (!config.baud || config.baud > 115200) return UI_STATUS_INVALID_ARGUMENT;
+      fakeSerialConfig = config;
+      return UI_STATUS_OK;
+    }
+    case UI_SERIAL_GET_CONFIG: return give(fakeSerialConfig);
+    case UI_SERIAL_SET_FLOW: return take(fakeSerialStatus.flow);
+    case UI_SERIAL_SET_LINES: {
+      UiSerialLines lines{};
+      if (const auto status = take(lines); status != UI_STATUS_OK) return status;
+      fakeSerialStatus.dtr = lines.dtr;
+      fakeSerialStatus.rts = lines.rts;
+      return UI_STATUS_OK;
+    }
+    case UI_SERIAL_GET_MODEM: return give(fakeSerialModem);
+    case UI_SERIAL_SET_TIMEOUTS: return take(fakeSerialTimeouts);
+    case UI_SERIAL_GET_TIMEOUTS: return give(fakeSerialTimeouts);
+    case UI_SERIAL_PURGE: return take(fakeSerialPurge);
+    case UI_SERIAL_SET_BREAK: return take(fakeSerialBreak);
+    case UI_SERIAL_GET_STATUS: {
+      const auto status = give(fakeSerialStatus);
+      if (input_size) fakeSerialStatus.errors = 0;
+      return status;
+    }
+    default: return UI_STATUS_UNSUPPORTED;
+  }
 }
 uint32_t ui_backend_file_write(uint32_t handle, const void *buffer, uint32_t size,
                                uint32_t *written) {

@@ -144,6 +144,38 @@ BOOL IsIconic(HWND window) {
   return !IsRectEmpty(&outer) && IsRectEmpty(&inner);
 }
 
+/* Nor does it report a maximized state, but it gives such a window exactly
+   the parent's client area or the screen. */
+BOOL IsZoomed(HWND window) {
+  RECT outer, area;
+  if (!GetWindowRect(window, &outer) || IsIconic(window)) return FALSE;
+  HWND parent = GetParent(window);
+  if (parent) {
+    POINT origin = {0, 0};
+    if (!GetClientRect(parent, &area) || !ClientToScreen(parent, &origin)) return FALSE;
+    (void)OffsetRect(&area, origin.x, origin.y);
+  } else {
+    (void)SetRect(&area, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+  }
+  return EqualRect(&outer, &area);
+}
+
+LRESULT CallWindowProc(WNDPROC procedure, HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+  return (procedure ? procedure : DefWindowProc)(window, message, wParam, lParam);
+}
+
+int MulDiv(int value, int numerator, int denominator) {
+  if (!denominator) return -1;
+  int64_t product = (int64_t)value * numerator;
+  int64_t divisor = denominator;
+  if (divisor < 0) {
+    divisor = -divisor;
+    product = -product;
+  }
+  const int64_t result = (product + (product < 0 ? -divisor / 2 : divisor / 2)) / divisor;
+  return result > INT32_MAX || result < -INT32_MAX ? -1 : (int)result;
+}
+
 /* The kernel repaints through the queue; WM_PAINT arrives with the next
    GetMessage, so there is nothing to force here. */
 BOOL UpdateWindow(HWND window) {

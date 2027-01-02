@@ -5,6 +5,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+// The program and its shared libraries, as the loader mapped them; see
+// undos/abi.h.
+struct UnDOSModuleTableV1;
+const struct UnDOSModuleTableV1 *crt_module_table(void);
+// Releases the calling thread's CRT state (errno). ExitThread calls it; code
+// that ends a thread with the raw syscall must call it first.
+void crt_thread_exit(void);
 
 /** Terminates the current process with `exitCode`; never returns. */
 #ifdef __cplusplus

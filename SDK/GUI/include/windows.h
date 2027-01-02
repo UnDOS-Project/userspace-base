@@ -479,7 +479,30 @@ typedef struct tagACCEL {
 #define DSTINVERT 0x00550009u
 #define BLACKNESS 0x00000042u
 #define WHITENESS 0x00FF0062u
+#define FW_DONTCARE 0
+#define FW_LIGHT 300
 #define FW_NORMAL 400
+#define FW_MEDIUM 500
+#define FW_SEMIBOLD 600
+#define FW_BOLD 700
+#define FW_HEAVY 900
+#define LF_FACESIZE 32
+#define ANSI_CHARSET 0
+#define DEFAULT_CHARSET 1
+#define SYMBOL_CHARSET 2
+#define OEM_CHARSET 255
+#define OUT_DEFAULT_PRECIS 0
+#define CLIP_DEFAULT_PRECIS 0
+#define DEFAULT_QUALITY 0
+#define DRAFT_QUALITY 1
+#define PROOF_QUALITY 2
+#define DEFAULT_PITCH 0
+#define FIXED_PITCH 1
+#define VARIABLE_PITCH 2
+#define FF_DONTCARE (0 << 4)
+#define FF_ROMAN (1 << 4)
+#define FF_SWISS (2 << 4)
+#define FF_MODERN (3 << 4)
 #define TMPF_FIXED_PITCH 0x01u
 #define SRCCOPY 0x00CC0020u
 #define BLACKONWHITE 1
@@ -588,6 +611,32 @@ BOOL PatBlt(HDC dc, int x, int y, int width, int height, DWORD rop);
 HGDIOBJ SelectObject(HDC dc, HGDIOBJ object);
 BOOL DeleteObject(HGDIOBJ object);
 HGDIOBJ GetStockObject(int object);
+/* Fonts come in one size. A fixed-pitch or FF_MODERN request gives the
+   terminal grid font, "Terminal" and "Fixedsys" the built-in bitmap font, and
+   a weight of FW_SEMIBOLD or more bold. Underline is drawn; the size, italic
+   and strike-out are kept for GetObject only. Take the cell size from
+   GetTextMetrics. */
+typedef struct tagLOGFONT {
+  LONG lfHeight;
+  LONG lfWidth;
+  LONG lfEscapement;
+  LONG lfOrientation;
+  LONG lfWeight;
+  BYTE lfItalic;
+  BYTE lfUnderline;
+  BYTE lfStrikeOut;
+  BYTE lfCharSet;
+  BYTE lfOutPrecision;
+  BYTE lfClipPrecision;
+  BYTE lfQuality;
+  BYTE lfPitchAndFamily;
+  char lfFaceName[LF_FACESIZE];
+} LOGFONT, *PLOGFONT, *LPLOGFONT;
+HFONT CreateFontIndirect(const LOGFONT *description);
+HFONT CreateFont(int height, int width, int escapement, int orientation, int weight,
+                 DWORD italic, DWORD underline, DWORD strikeOut, DWORD charSet,
+                 DWORD outPrecision, DWORD clipPrecision, DWORD quality,
+                 DWORD pitchAndFamily, LPCSTR faceName);
 BOOL SetRect(RECT *rect, int left, int top, int right, int bottom);
 HDC CreateCompatibleDC(HDC dc);
 BOOL DeleteDC(HDC dc);

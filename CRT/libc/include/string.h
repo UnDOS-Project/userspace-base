@@ -12,6 +12,8 @@ size_t strspn(const char *text, const char *accept);
 size_t strcspn(const char *text, const char *reject);
 char *strpbrk(const char *text, const char *accept);
 char *strtok(char *text, const char *delimiters);
+int strcoll(const char *a, const char *b);
+size_t strxfrm(char *destination, const char *source, size_t size);
 char *strerror(int error);
 char *strdup(const char *text);
 #ifdef __cplusplus

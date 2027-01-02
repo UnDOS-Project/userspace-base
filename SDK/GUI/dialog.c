@@ -2,6 +2,7 @@
 #include <undosgui/extensions.h>
 #include <undoscrt/string.h>
 
+#include "private/backend.h"
 #include "private/controls.h"
 #include "private/ui_internal.h"
 #include "private/win_internal.h"
@@ -64,7 +65,8 @@ BOOL ui_dialog_window_long(uint32_t handle, int index, BOOL set,
   return TRUE;
 }
 
-/* Dialog base units come from the system font cell. */
+/* As in Win32: the average width of the Latin letters in the system font, and
+   its line height. The font cell is as wide as the widest character. */
 static void base_units(LONG *x, LONG *y) {
   UNDOS_FONT font;
   uint32_t generation;
@@ -75,7 +77,12 @@ static void base_units(LONG *x, LONG *y) {
   if (UndosAcquireFont(UNDOS_FONT_SYSTEM_DEFAULT, UNDOS_GLYPH_FALLBACK_NOTDEF,
                        &font, &generation)) {
     if (UndosGetFontMetrics(font, &metrics)) {
-      if (metrics.cellWidth) *x = (LONG)metrics.cellWidth;
+      UNDOS_TEXT_EXTENT letters;
+      if (UndosMeasureText(font, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+                           &letters) && letters.advanceWidth >= 52)
+        *x = (LONG)((letters.advanceWidth / 26 + 1) / 2);
+      else if (metrics.cellWidth)
+        *x = (LONG)metrics.cellWidth;
       if (metrics.lineHeight) *y = (LONG)metrics.lineHeight;
     }
     (void)UndosCloseFont(font);
@@ -179,6 +186,7 @@ static const char *atom_class(WORD atom) {
     case 0x0082: return WC_STATIC;
     case 0x0083: return WC_LISTBOX;
     case 0x0084: return WC_SCROLLBAR;
+    case 0x0085: return WC_COMBOBOX;
     default: return NULL;
   }
 }
@@ -198,6 +206,15 @@ static BOOL create_item(HWND dialog, const char *className, const char *text,
   if (!item) return FALSE;
   if (!shortText) (void)SendMessage(item, WM_SETTEXT, 0, (LPARAM)text);
   return TRUE;
+}
+
+/* The kernel refuses the focus to a hidden window, so a focus set during
+   WM_INITDIALOG is given again once the dialog is visible. */
+static void show_dialog(HWND dialog) {
+  (void)ShowWindow(dialog, SW_SHOW);
+  const HWND focus = GetFocus();
+  if (focus && (focus == dialog || IsChild(dialog, focus)))
+    (void)ui_backend_set_focus(hwnd_value(focus));
 }
 
 static HWND create_dialog(LPCDLGTEMPLATE dialogTemplate, HWND owner,
@@ -357,8 +374,7 @@ static HWND create_dialog(LPCDLGTEMPLATE dialogTemplate, HWND owner,
       (void)SendMessage(focus, EM_SETSEL, 0, -1);
     (void)SetFocus(focus);
   }
-  if ((style & WS_VISIBLE) && !dialog_record(dialog)->ended)
-    (void)ShowWindow(dialog, SW_SHOW);
+  if ((style & WS_VISIBLE) && !dialog_record(dialog)->ended) show_dialog(dialog);
   return dialog;
 }
 
@@ -389,7 +405,7 @@ INT_PTR DialogBoxIndirectParam(HINSTANCE instance, LPCDLGTEMPLATE dialogTemplate
   const BOOL disableOwner = owner && IsWindowEnabled(owner);
   if (disableOwner) (void)EnableWindow(owner, FALSE);
   DialogRecord *record = dialog_record(dialog);
-  if (record && !record->ended) (void)ShowWindow(dialog, SW_SHOW);
+  if (record && !record->ended) show_dialog(dialog);
   INT_PTR result = -1;
   while ((record = dialog_record(dialog)) && !record->ended) {
     MSG message;

@@ -228,6 +228,8 @@ BOOL ui_bitmap_delete(uintptr_t handle) {
 }
 
 int GetObject(HGDIOBJ object, int size, LPVOID buffer) {
+  const int font = ui_gdi_get_font((uintptr_t)object, size, buffer);
+  if (font >= 0) return font;
   BitmapRecord *bitmap = bitmap_by_handle((uintptr_t)object);
   if (!bitmap) {
     ui_core_failure(UI_STATUS_INVALID_ARGUMENT, ERROR_INVALID_HANDLE);

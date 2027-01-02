@@ -20,6 +20,7 @@ static const BuiltinClass builtins[] = {
     {WC_EDIT, ui_edit_proc, CONTROL_EDIT},
     {WC_LISTBOX, ui_listbox_proc, CONTROL_LISTBOX},
     {WC_SCROLLBAR, ui_scrollbar_proc, CONTROL_SCROLLBAR},
+    {WC_COMBOBOX, ui_combobox_proc, CONTROL_COMBOBOX},
     {WC_DIALOG, ui_dialog_proc, CONTROL_NONE},
     {WC_MDICLIENT, ui_mdiclient_proc, CONTROL_NONE},
 };
@@ -135,8 +136,13 @@ void ui_controls_forget(uint32_t handle) {
   ControlRecord *control = ui_control(hwnd_from_value(handle));
   ui_scroll_window_forget(handle);
   if (!control) return;
+  /* Children get no WM_DESTROY when a parent goes, and the drop-down list of a
+     combo box is a window of its own. */
+  const uint32_t list = control->kind == CONTROL_COMBOBOX ? control->list : 0;
   ui_listbox_release(control);
   control->used = FALSE;
+  if (list && window_by_handle(list) && !window_by_handle(list)->parent)
+    (void)DestroyWindow(hwnd_from_value(list));
 }
 
 void ui_controls_reset(void) {
@@ -155,6 +161,11 @@ DWORD ui_control_style(HWND window) {
 }
 
 void ui_control_notify(HWND window, UINT code) {
+  ControlRecord *control = ui_control(window);
+  if (control && control->owner) {
+    ui_combobox_part_notify(hwnd_from_value(control->owner), window, code);
+    return;
+  }
   WindowRecord *record = window_by_handle(hwnd_value(window));
   if (!record || !record->parent) return;
   (void)SendMessage(hwnd_from_value(record->parent), WM_COMMAND,
@@ -306,7 +317,7 @@ static void arrow_glyph(HDC dc, const RECT *box, BOOL vertical, BOOL forward) {
   const LONG cy = (box->top + box->bottom) / 2;
   (void)SelectObject(dc, GetStockObject(BLACK_PEN));
   for (LONG i = 0; i < 4; ++i) {
-    const LONG d = forward ? i - 2 : 1 - i;
+    const LONG d = forward ? 1 - i : i - 2;
     if (vertical) {
       MoveToEx(dc, cx - i, cy + d, NULL);
       LineTo(dc, cx + i + 1, cy + d);

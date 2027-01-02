@@ -5,8 +5,6 @@
 #include <stdbool.h>
 #include <undoscrt/heap.h>
 
-static int error_number;
-
 static bool space(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
@@ -44,7 +42,6 @@ static unsigned long convert(const char *text, char **end, int base, bool signed
   if (*overflow) { errno = ERANGE; return limit; }
   return value;
 }
-int *__undos_errno(void) { return &error_number; }
 void *malloc(size_t size) {
   void *result = crt_malloc(size);
   if (!result && size) errno = ENOMEM;
@@ -83,6 +80,59 @@ unsigned long strtoul(const char *text, char **end, int base) {
 }
 int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 long atol(const char *text) { return strtol(text, NULL, 10); }
+div_t div(int numerator, int denominator) {
+  return (div_t) {.quot = numerator / denominator, .rem = numerator % denominator};
+}
+ldiv_t ldiv(long numerator, long denominator) {
+  return (ldiv_t) {.quot = numerator / denominator, .rem = numerator % denominator};
+}
+static unsigned long random_state = 1;
+int rand(void) {
+  random_state = random_state * 1103515245ul + 12345ul;
+  return (int)((random_state >> 16) & RAND_MAX);
+}
+void srand(unsigned seed) { random_state = seed; }
+
+static void swap(unsigned char *a, unsigned char *b, size_t size) {
+  while (size--) {
+    const unsigned char value = *a;
+    *a++ = *b;
+    *b++ = value;
+  }
+}
+// Heapsort: in place, without recursion, O(n log n) in the worst case.
+void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *)) {
+  unsigned char *items = base;
+  if (count < 2 || !size) return;
+  for (size_t start = count / 2, end = count; end > 1;) {
+    if (start) --start;
+    else {
+      --end;
+      swap(items, items + end * size, size);
+    }
+    size_t root = start;
+    for (size_t child; (child = root * 2 + 1) < end; root = child) {
+      if (child + 1 < end && compare(items + child * size, items + (child + 1) * size) < 0) ++child;
+      if (compare(items + root * size, items + child * size) >= 0) break;
+      swap(items + root * size, items + child * size, size);
+    }
+  }
+}
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *)) {
+  const unsigned char *items = base;
+  while (count) {
+    const size_t middle = count / 2;
+    const unsigned char *item = items + middle * size;
+    const int order = compare(key, item);
+    if (!order) return (void *)item;
+    if (order > 0) {
+      items = item + size;
+      count -= middle + 1;
+    } else count = middle;
+  }
+  return NULL;
+}
 char *getenv(const char *name) {
   if (!name || !*name) { errno = EINVAL; return NULL; }
   for (const char *p = name; *p; ++p) if (*p == '=') { errno = EINVAL; return NULL; }

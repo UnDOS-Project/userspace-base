@@ -23,20 +23,12 @@ static uintptr_t g_arena_end = 0;
 
 static BlockHeader *g_free_list = NULL;
 
-// Threads of one process share the heap. A short spin lock is enough: the
-// critical sections never block, and a preempted holder runs again soon.
+// Threads of one process share the heap. The critical sections never block, but
+// a waiter must let a preempted holder with a lower priority run.
 static volatile int g_heap_lock = 0;
 
 static void heap_lock(void) {
-  while (__atomic_exchange_n(&g_heap_lock, 1, __ATOMIC_ACQUIRE)) {
-    while (__atomic_load_n(&g_heap_lock, __ATOMIC_RELAXED)) {
-#if defined(__i386__) || defined(__x86_64__)
-      __builtin_ia32_pause();
-#elif defined(__aarch64__)
-      __asm__ volatile("yield");
-#endif
-    }
-  }
+  while (__atomic_exchange_n(&g_heap_lock, 1, __ATOMIC_ACQUIRE)) undos_libc_pause();
 }
 
 static void heap_unlock(void) { __atomic_store_n(&g_heap_lock, 0, __ATOMIC_RELEASE); }

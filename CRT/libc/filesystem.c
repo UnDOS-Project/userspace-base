@@ -59,6 +59,14 @@ static mode_t file_mode(uint32_t attributes) {
   return mode;
 }
 
+static time_t fat_time(uint32_t stamp) {
+  if (!stamp) return 0;
+  struct tm value = {.tm_year = (int)(stamp >> 25) + 80, .tm_mon = (int)((stamp >> 21) & 15) - 1,
+                     .tm_mday = (int)((stamp >> 16) & 31), .tm_hour = (int)((stamp >> 11) & 31),
+                     .tm_min = (int)((stamp >> 5) & 63), .tm_sec = (int)(stamp & 31) * 2};
+  return mktime(&value);
+}
+
 int stat(const char *path, struct stat *buffer) {
   char name[LIBC_PATH_CAPACITY];
   if (!buffer) return result(EINVAL);
@@ -69,9 +77,15 @@ int stat(const char *path, struct stat *buffer) {
   if (error) return result(error);
   uint32_t attributes = 0;
   error = undos_libc_fs_information(handle, &attributes);
+  uint64_t size = 0;
+  uint32_t modified = 0;
+  if (!error) error = undos_libc_fs_details(handle, &size, &modified);
   error = close_with_error(handle, error);
   if (error) return result(error);
+  if (size > INT32_MAX) return result(EOVERFLOW);
   buffer->st_mode = file_mode(attributes);
+  buffer->st_size = (off_t)size;
+  buffer->st_mtime = fat_time(modified);
   return 0;
 }
 

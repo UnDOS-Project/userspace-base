@@ -45,12 +45,19 @@ size_t fread(void *buffer, size_t size, size_t count, FILE *stream);
 size_t fwrite(const void *buffer, size_t size, size_t count, FILE *stream);
 int fseek(FILE *stream, long offset, int origin);
 long ftell(FILE *stream);
+void rewind(FILE *stream);
+void flockfile(FILE *stream);
+void funlockfile(FILE *stream);
 int printf(const char *format, ...);
 int fprintf(FILE *stream, const char *format, ...);
 int vprintf(const char *format, va_list args);
 int vfprintf(FILE *stream, const char *format, va_list args);
 int snprintf(char *buffer, size_t size, const char *format, ...);
 int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
+int sprintf(char *buffer, const char *format, ...);
+int vsprintf(char *buffer, const char *format, va_list args);
+int sscanf(const char *text, const char *format, ...);
+int vsscanf(const char *text, const char *format, va_list args);
 void perror(const char *message);
 #ifdef __cplusplus
 }

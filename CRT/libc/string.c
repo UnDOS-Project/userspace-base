@@ -46,6 +46,16 @@ char *strtok(char *text, const char *delimiters) {
   if (*end) *end = '\0';
   return text;
 }
+int strcoll(const char *a, const char *b) { return strcmp(a, b); }
+size_t strxfrm(char *destination, const char *source, size_t size) {
+  const size_t length = strlen(source);
+  if (size) {
+    const size_t copied = length < size ? length : size - 1;
+    memcpy(destination, source, copied);
+    destination[copied] = '\0';
+  }
+  return length;
+}
 char *strerror(int error) {
   const char *message;
   switch (error) {

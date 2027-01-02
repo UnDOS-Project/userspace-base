@@ -18,7 +18,8 @@ enum UiStatus {
   UI_STATUS_NOT_FOUND = 0xFFFFFFF7u,
   UI_STATUS_ALREADY_EXISTS = 0xFFFFFFF6u,
   UI_STATUS_ACCESS_DENIED = 0xFFFFFFF5u,
-  UI_STATUS_RESOURCE_CONFLICT = 0xFFFFFFF4u
+  UI_STATUS_RESOURCE_CONFLICT = 0xFFFFFFF4u,
+  UI_STATUS_ABANDONED = 0xFFFFFFF3u
 };
 
 enum UiWindowStyle {
@@ -146,8 +147,51 @@ uint32_t ui_backend_create_thread(uintptr_t entry, uintptr_t parameter, uint32_t
                                   uint32_t *handle, uint32_t *threadId);
 __attribute__((noreturn)) void ui_backend_exit_thread(uint32_t code);
 uint32_t ui_backend_thread_exit_code(uint32_t handle, uint32_t *code);
+uint32_t ui_backend_set_thread_priority(uint32_t handle, int32_t priority);
+uint32_t ui_backend_thread_priority(uint32_t handle, int32_t *priority);
 uint32_t ui_backend_current_thread_id(void);
 uint32_t ui_backend_wait_object(uint32_t handle, uint32_t timeoutMs);
+uint32_t ui_backend_create_mutex(const char *name, uint32_t initialOwner, uint32_t *handle, uint32_t *existed);
+uint32_t ui_backend_open_mutex(const char *name, uint32_t *handle);
+uint32_t ui_backend_release_mutex(uint32_t handle);
+
+typedef struct UiSymbol { /* Elf32_Sym */
+  uint32_t name, value, size;
+  uint8_t info, other;
+  uint16_t section;
+} UiSymbol;
+typedef struct UiModule {
+  uintptr_t base, bias;
+  const char *path;
+  const UiSymbol *symbols;
+  uint32_t symbolCount;
+  const char *strings;
+  uint32_t stringsSize;
+} UiModule;
+/* Module 0 is the program; fails past the last one. */
+int ui_backend_module(uint32_t index, UiModule *module);
+/* Results of loading and unloading; the values of UNDOS_LOAD_* in undos/abi.h. */
+enum {
+  UI_LOAD_OK,
+  UI_LOAD_NOT_FOUND,
+  UI_LOAD_INVALID_IMAGE,
+  UI_LOAD_MISSING_DEPENDENCY,
+  UI_LOAD_UNRESOLVED_SYMBOL,
+  UI_LOAD_NO_RESOURCES,
+  UI_LOAD_BUSY
+};
+/* The path is absolute. Modules are counted: loading one again adds a use. */
+uint32_t ui_backend_load_module(const char *path, uintptr_t *base);
+uint32_t ui_backend_unload_module(uintptr_t base);
+uint32_t ui_backend_current_process_id(void);
+__attribute__((noreturn)) void ui_backend_exit_process(uint32_t code);
+uint32_t ui_backend_terminate_process(uint32_t handle, uint32_t code);
+uint32_t ui_backend_processor_count(void);
+/* The CPUID signature: stepping in bits 0-3, model 4-7, family 8-11. Without
+   CPUID only the family is set, to 3 or 4. */
+uint32_t ui_backend_processor_signature(void);
+/* A NULL class or title matches every window. */
+uint32_t ui_backend_find_window(const char *className, const char *title, uint32_t *window);
 uint32_t ui_backend_create_event(uint32_t manualReset, uint32_t initialState, uint32_t *handle);
 uint32_t ui_backend_set_event(uint32_t handle);
 uint32_t ui_backend_reset_event(uint32_t handle);
@@ -159,10 +203,34 @@ uint32_t ui_backend_file_open(const char *path, uint32_t *handle);
 uint32_t ui_backend_file_open_rename(const char *path, uint32_t *handle);
 uint32_t ui_backend_file_open_metadata(const char *path, uint32_t *handle);
 uint32_t ui_backend_file_create(const char *path, uint32_t *handle);
+enum { UI_FILE_READ = 1, UI_FILE_WRITE = 2, UI_FILE_CREATE = 4, UI_FILE_EXCLUSIVE = 8 };
+uint32_t ui_backend_file_open_mode(const char *path, uint32_t mode, uint32_t *handle);
+/* origin: 0 start, 1 current, 2 end. Fails for handles that are not files. */
+uint32_t ui_backend_file_seek(uint32_t handle, int64_t offset, uint32_t origin, uint64_t *position);
+uint32_t ui_backend_file_set_end(uint32_t handle, uint64_t end);
 uint32_t ui_backend_file_read(uint32_t handle, void *buffer, uint32_t *size);
 uint32_t ui_backend_file_write(uint32_t handle, const void *buffer, uint32_t size,
                                uint32_t *written);
 uint32_t ui_backend_file_sync(uint32_t handle);
+/* Serial control codes and payloads; windows_backend.c checks them against
+   the syscall headers. */
+enum {
+  UI_SERIAL_CONFIGURE = 0x0500, UI_SERIAL_GET_CONFIG, UI_SERIAL_SET_FLOW,
+  UI_SERIAL_SET_LINES, UI_SERIAL_GET_MODEM, UI_SERIAL_SET_TIMEOUTS,
+  UI_SERIAL_GET_TIMEOUTS, UI_SERIAL_PURGE, UI_SERIAL_SET_BREAK, UI_SERIAL_GET_STATUS
+};
+enum { UI_SERIAL_FLOW_NONE, UI_SERIAL_FLOW_RTS_CTS, UI_SERIAL_FLOW_XON_XOFF };
+typedef struct { uint32_t baud; uint8_t data_bits, stop_bits, parity; } UiSerialConfig;
+typedef struct { uint8_t dtr, rts; } UiSerialLines;
+typedef struct { uint8_t cts, dsr, ri, dcd; } UiSerialModem;
+typedef struct { uint8_t rx, tx; } UiSerialPurge;
+typedef struct {
+  uint32_t errors, rx_queued, rx_capacity, flow, tx_held;
+  uint8_t dtr, rts;
+} UiSerialStatus;
+/* output_size: capacity in, bytes written out; both may be NULL. */
+uint32_t ui_backend_device_control(uint32_t handle, uint32_t code, const void *input,
+                                   uint32_t input_size, void *output, uint32_t *output_size);
 uint32_t ui_backend_file_close(uint32_t handle);
 /* Times are packed FAT/DOS stamps, (date << 16) | time; 0 when unknown. */
 typedef struct UiFileInfo {

@@ -159,6 +159,41 @@ typedef INT_PTR (CALLBACK *DLGPROC)(HWND, UINT, WPARAM, LPARAM);
 #define CBS_HASSTRINGS 0x0200u
 #define CBS_NOINTEGRALHEIGHT 0x0400u
 #define CBS_DISABLENOSCROLL 0x0800u
+#define CB_GETEDITSEL 0x0140
+#define CB_LIMITTEXT 0x0141
+#define CB_SETEDITSEL 0x0142
+#define CB_ADDSTRING 0x0143
+#define CB_DELETESTRING 0x0144
+#define CB_GETCOUNT 0x0146
+#define CB_GETCURSEL 0x0147
+#define CB_GETLBTEXT 0x0148
+#define CB_GETLBTEXTLEN 0x0149
+#define CB_INSERTSTRING 0x014A
+#define CB_RESETCONTENT 0x014B
+#define CB_FINDSTRING 0x014C
+#define CB_SELECTSTRING 0x014D
+#define CB_SETCURSEL 0x014E
+#define CB_SHOWDROPDOWN 0x014F
+#define CB_GETITEMDATA 0x0150
+#define CB_SETITEMDATA 0x0151
+#define CB_GETDROPPEDCONTROLRECT 0x0152
+#define CB_SETITEMHEIGHT 0x0153
+#define CB_GETITEMHEIGHT 0x0154
+#define CB_GETDROPPEDSTATE 0x0157
+#define CB_FINDSTRINGEXACT 0x0158
+#define CB_OKAY 0
+#define CB_ERR (-1)
+#define CB_ERRSPACE (-2)
+#define CBN_SELCHANGE 1
+#define CBN_DBLCLK 2
+#define CBN_SETFOCUS 3
+#define CBN_KILLFOCUS 4
+#define CBN_EDITCHANGE 5
+#define CBN_EDITUPDATE 6
+#define CBN_DROPDOWN 7
+#define CBN_CLOSEUP 8
+#define CBN_SELENDOK 9
+#define CBN_SELENDCANCEL 10
 #define LB_ADDSTRING 0x0180
 #define LB_INSERTSTRING 0x0181
 #define LB_DELETESTRING 0x0182
@@ -333,12 +368,19 @@ typedef const DLGTEMPLATE *LPCDLGTEMPLATE;
 #define WC_STATIC "Static"
 #define WC_LISTBOX "ListBox"
 #define WC_SCROLLBAR "ScrollBar"
+/* The owner-draw styles are accepted, but items are drawn as text. The height
+   given to CreateWindow includes the drop-down list. */
+#define WC_COMBOBOX "ComboBox"
 #define WC_DIALOG "#32770"
 
 /* Windows */
 HWND GetParent(HWND window);
 HWND GetWindow(HWND window, UINT command);
 BOOL IsWindow(HWND window);
+/* Top-level windows of every program, topmost first, ignoring ASCII case. A
+   window of another program works with PostMessage; most other calls, such as
+   IsWindow and GetWindowRect, accept only the caller's own windows. */
+HWND FindWindow(LPCSTR className, LPCSTR title);
 BOOL IsChild(HWND parent, HWND window);
 BOOL EnableWindow(HWND window, BOOL enable);
 BOOL IsWindowEnabled(HWND window);
@@ -418,6 +460,10 @@ BOOL SetWindowPos(HWND window, HWND insertAfter, int x, int y, int width,
                   int height, UINT flags);
 BOOL UpdateWindow(HWND window);
 BOOL IsIconic(HWND window);
+/* True when the window exactly fills its parent's client area or the screen. */
+BOOL IsZoomed(HWND window);
+/* A NULL procedure calls DefWindowProc. */
+LRESULT CallWindowProc(WNDPROC procedure, HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 /* Window DCs outside BeginPaint need kernel support; GetDC fails with
    ERROR_CALL_NOT_IMPLEMENTED for now. */
 HDC GetDC(HWND window);

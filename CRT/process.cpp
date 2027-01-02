@@ -22,6 +22,7 @@ namespace {
 undos::crt::ExitCallbacks callbacks;
 void (*finalize_shared)();
 bool exiting;
+const UnDOSModuleTableV1 *modules;
 
 void run_forward(void (**begin)(), void (**end)()) {
   for (auto p = begin; p != end; ++p) if (*p) (*p)();
@@ -40,6 +41,8 @@ extern "C" __attribute__((visibility("default"))) void __cxa_finalize(void *dso)
 extern "C" __attribute__((visibility("default"))) int atexit(void (*function)()) {
   return callbacks.add(function);
 }
+
+extern "C" const UnDOSModuleTableV1 *crt_module_table() { return modules; }
 
 extern "C" [[noreturn]] void crt_immediate_exit(int code) {
   undos_libc_terminate(code);
@@ -72,6 +75,7 @@ extern "C" [[noreturn]] void crt_start(const UnDOSStartupInfoV1 *info) {
   }
   environ = reinterpret_cast<char **>(info->envp);
   finalize_shared = reinterpret_cast<void (*)()>(info->finalize_shared);
+  modules = reinterpret_cast<const UnDOSModuleTableV1 *>(info->modules);
   // Missing streams are permitted; subsequent I/O reports an error.
   (void) crt_initialize_stdio(reinterpret_cast<const uint32_t *>(info->launch_handles),
                               info->launch_handle_count);

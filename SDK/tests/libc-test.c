@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "../../CRT/libc/backend.h"
 
 void test_io(int error, int present, size_t limit);
@@ -34,6 +35,8 @@ unsigned test_fs_mode(void);
 const char *test_fs_name(void);
 static jmp_buf exit_jump;
 static int exit_code;
+int test_threads(void);
+void test_uptime(uint32_t milliseconds);
 _Noreturn void test_terminate(int code) {
   exit_code = code;
   longjmp(exit_jump, 1);
@@ -51,10 +54,89 @@ static int format_args(char *buffer, size_t size, const char *format, ...) {
   return result;
 }
 
+static int compare_ints(const void *a, const void *b) {
+  const int left = *(const int *)a, right = *(const int *)b;
+  return (left > right) - (left < right);
+}
+static int string_format_tests(void) {
+  char text[64], word[16];
+  CHECK(sprintf(text, "%05d|%-4s|%#x", -42, "ab", 255) == 15 && !strcmp(text, "-0042|ab  |0xff"));
+  int a = 0, b = 0, n = 0;
+  unsigned u = 0;
+  short h = 0;
+  long long wide = 0;
+  CHECK(sscanf(" 12 -7 ff", "%d%d%x", &a, &b, &u) == 3 && a == 12 && b == -7 && u == 255);
+  CHECK(sscanf("0x1F 010 9", "%i %i %i", &a, &b, &n) == 3 && a == 31 && b == 8 && n == 9);
+  CHECK(sscanf("12345", "%2d%*1d%hd%n", &a, &h, &n) == 2 && a == 12 && h == 45 && n == 5);
+  CHECK(sscanf("-9223372036854775807", "%lld", &wide) == 1 && wide == -9223372036854775807ll);
+  CHECK(sscanf("key = value]x", "%15[a-z] = %[^]]", word, text) == 2 &&
+        !strcmp(word, "key") && !strcmp(text, "value"));
+  CHECK(sscanf("abcdef", "%3s%2c", word, text) == 2 && !strcmp(word, "abc") && !memcmp(text, "de", 2));
+  CHECK(sscanf("50%", "%d%%", &a) == 1 && a == 50);
+  CHECK(sscanf("", "%d", &a) == EOF && sscanf("x", "%d", &a) == 0);
+  CHECK(sscanf("7 x", "%d %d", &a, &b) == 1 && sscanf("7", "%d %d", &a, &b) == 1);
+  CHECK(sscanf("abc", "abd%d", &a) == 0);
+  errno = 0;
+  CHECK(sscanf("1.5", "%f", (float *)NULL) == 0 && errno == ENOSYS);
+  return 0;
+}
+static int c89_tests(void) {
+  for (int ch = -1; ch < 256; ++ch) {
+    CHECK(!!isalnum(ch) == (isalpha(ch) || isdigit(ch)) && !!isalpha(ch) == (isupper(ch) || islower(ch)));
+    CHECK(!!isgraph(ch) == (isalnum(ch) || ispunct(ch)) && !(iscntrl(ch) && isprint(ch)));
+  }
+  CHECK(iscntrl(127) && iscntrl(0) && !iscntrl(EOF) && isxdigit('F') && !isxdigit('g') && ispunct('_'));
+  char text[8];
+  CHECK(strxfrm(text, "abcdefghij", sizeof(text)) == 10 && !strcmp(text, "abcdefg") && strcoll("a", "b") < 0);
+  CHECK(div(-7, 2).quot == -3 && div(-7, 2).rem == -1 && ldiv(9l, 4l).rem == 1);
+  srand(5);
+  const int first = rand();
+  srand(5);
+  CHECK(rand() == first && first >= 0 && first <= RAND_MAX);
+  for (int count = 0; count < 40; ++count) {
+    int values[40], sum = 0;
+    for (int i = 0; i < count; ++i) sum += values[i] = rand() % 20;
+    qsort(values, (size_t)count, sizeof(int), compare_ints);
+    for (int i = 0; i < count; ++i) {
+      CHECK(!i || values[i - 1] <= values[i]);
+      const int *found = bsearch(&values[i], values, (size_t)count, sizeof(int), compare_ints);
+      CHECK(found && *found == values[i]);
+      sum -= values[i];
+    }
+    const int missing = 99;
+    CHECK(!sum && !bsearch(&missing, values, (size_t)count, sizeof(int), compare_ints));
+  }
+  return 0;
+}
+static int time_tests(void) {
+  char text[64];
+  test_uptime(61999);
+  time_t now = 0;
+  CHECK(time(&now) == 61 && now == 61 && clock() == 61999 && difftime(61, 1) == 60.0);
+  CHECK(!strcmp(ctime(&now), "Thu Jan  1 00:01:01 1970\n"));
+  const time_t leap_day = 951827696; /* 2000-02-29 12:34:56 */
+  struct tm value = *gmtime(&leap_day);
+  CHECK(value.tm_year == 100 && value.tm_mon == 1 && value.tm_mday == 29 && value.tm_wday == 2 && value.tm_yday == 59);
+  CHECK(strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S %a %B %I%p %j %U %W %y%%", &value) &&
+        !strcmp(text, "2000-02-29 12:34:56 Tue February 12PM 060 09 09 00%"));
+  CHECK(strftime(text, 4, "%Y", &value) == 0 && strftime(text, 5, "%Y", &value) == 4);
+  CHECK(mktime(&value) == leap_day);
+  value.tm_mon = 14; value.tm_mday = 0; value.tm_hour = -1; /* 2001-02-28 minus one hour */
+  CHECK(mktime(&value) != -1 && value.tm_year == 101 && value.tm_mon == 1 && value.tm_mday == 27 && value.tm_hour == 23);
+  for (long long at = INT32_MIN; at <= INT32_MAX; at += 86399 * 37ll) {
+    const time_t stamp = (time_t)at;
+    value = *localtime(&stamp);
+    CHECK(mktime(&value) == stamp);
+  }
+  const time_t before = -1;
+  CHECK(!strcmp(ctime(&before), "Wed Dec 31 23:59:59 1969\n"));
+  return 0;
+}
 static int filesystem_tests(void) {
   struct stat info;
   test_fs_reset();
   CHECK(!stat("/VOL/FILE", &info) && S_ISREG(info.st_mode) && (info.st_mode & 0222));
+  CHECK(info.st_size == 1234 && !strcmp(ctime(&info.st_mtime), "Thu Jan  1 12:34:30 2026\n"));
   CHECK(!stat("/VOL/RO", &info) && S_ISREG(info.st_mode) && !(info.st_mode & 0222));
   CHECK(!stat("//VOL/./DIR/", &info) && S_ISDIR(info.st_mode) && (info.st_mode & 0111));
   errno = 0;
@@ -111,6 +193,10 @@ static int filesystem_tests(void) {
 }
 
 int main(void) {
+  for (int (*const *test)(void) = (int (*const[])(void)) {string_format_tests, c89_tests, time_tests, NULL}; *test; ++test) {
+    const int line = (*test)();
+    if (line) return line;
+  }
   char text[256];
   int fs_result = filesystem_tests();
   if (fs_result) return fs_result;
@@ -318,6 +404,8 @@ int main(void) {
   CHECK(fread(copied, 1, sizeof(copied), stdin) == 5000 && feof(stdin));
   copied[5000] = '\0';
   CHECK(!strcmp(copied, bulk));
+  const int thread_line = test_threads();
+  if (thread_line) return thread_line;
   test_clear_output();
   CHECK(fputs("buffered", stdout) >= 0);
   CHECK(atexit(output_at_exit) == 0);

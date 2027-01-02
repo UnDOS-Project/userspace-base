@@ -193,10 +193,23 @@ int snprintf(char *buffer, size_t size, const char *text, ...) {
   va_end(args);
   return result;
 }
+int vsprintf(char *buffer, const char *text, va_list args) {
+  return vsnprintf(buffer, SIZE_MAX, text, args);
+}
+int sprintf(char *buffer, const char *text, ...) {
+  va_list args;
+  va_start(args, text);
+  const int result = vsprintf(buffer, text, args);
+  va_end(args);
+  return result;
+}
 int vfprintf(FILE *stream, const char *text, va_list args) {
   if (!stream) { errno = EBADF; return -1; }
   Output out = {.stream = stream};
-  return format(&out, text, args);
+  flockfile(stream);
+  const int result = format(&out, text, args);
+  funlockfile(stream);
+  return result;
 }
 int fprintf(FILE *stream, const char *text, ...) {
   va_list args;

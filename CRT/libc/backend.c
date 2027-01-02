@@ -78,6 +78,15 @@ int undos_libc_fs_information(HANDLE handle, uint32_t *attributes) {
   if (!error) *attributes = info.attributes;
   return error;
 }
+int undos_libc_fs_details(HANDLE handle, uint64_t *size, uint32_t *modified) {
+  struct FileInformation info = {0};
+  int error = file_status(UD_SYS_GetFileInformationV1(handle, &info));
+  if (!error) {
+    *size = info.size;
+    *modified = info.lastWriteTime;
+  }
+  return error;
+}
 int undos_libc_fs_read_directory(HANDLE handle, uint32_t index, char *name,
                                  size_t capacity, int *found) {
   struct FileInformation info = {0};
@@ -120,4 +129,26 @@ void *undos_libc_allocate_pages(size_t size) {
       MemoryProtectFlags_Read | MemoryProtectFlags_Write,
       &address) != SyscallReturnCode_OKAY) return NULL;
   return (void *)address;
+}
+uint32_t undos_libc_thread_id(void) {
+  uint32_t id = 0;
+  (void) UD_SYS_GetCurrentThreadIdV1(&id);
+  return id;
+}
+void undos_libc_pause(void) {
+  // A timed wait on an event that is never set. A yield could keep switching
+  // between waiters while a lower-priority owner gets no time.
+  static HANDLE event;
+  HANDLE handle = __atomic_load_n(&event, __ATOMIC_ACQUIRE);
+  if (!handle) {
+    if (UD_SYS_CreateEventV1((enum EventFlags)0, &handle) != SyscallReturnCode_OKAY) return;
+    const HANDLE other = __atomic_exchange_n(&event, handle, __ATOMIC_ACQ_REL);
+    if (other) (void) UD_SYS_CloseV1(other);
+  }
+  (void) UD_SYS_WaitForObjectV1(handle, 1);
+}
+uint32_t undos_libc_uptime_ms(void) {
+  uint32_t milliseconds = 0;
+  (void) UD_SYS_GetTickCountV1(&milliseconds);
+  return milliseconds;
 }

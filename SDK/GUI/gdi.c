@@ -39,9 +39,18 @@ typedef struct PaletteRecord {
 
 static PaletteRecord palettes[UI_PALETTE_LIMIT];
 
+/* CreateFontIndirect fonts, by object table index. */
+typedef struct FontObject {
+  LOGFONT description;
+  UNDOS_FONT token;
+} FontObject;
+
+static FontObject fonts[UI_GDI_LIMIT];
+
 void ui_gdi_reset(void) {
   memset(objects, 0, sizeof(objects));
   memset(palettes, 0, sizeof(palettes));
+  memset(fonts, 0, sizeof(fonts));
 }
 
 static GdiObject stock_object(int id) {
@@ -94,6 +103,14 @@ static BOOL resolve(uintptr_t handle, GdiObject *object) {
 
 static uintptr_t stock_handle(int id) {
   return UI_GDI_STOCK_BASE + (uintptr_t)id;
+}
+
+/* NULL for stock fonts and for anything that is not a font. */
+static const FontObject *created_font(uintptr_t handle) {
+  GdiObject object;
+  if ((handle & 0xFFF00000u) != UI_GDI_HANDLE_TAG || !resolve(handle, &object) ||
+      object.kind != GDI_FONT) return NULL;
+  return &fonts[handle & 0xFFu];
 }
 
 static uintptr_t allocate(GdiKind kind, COLORREF color, int style, int width) {
@@ -165,6 +182,78 @@ HBRUSH CreateSolidBrush(COLORREF color) {
   return (HBRUSH)allocate(GDI_BRUSH, color, PS_SOLID, 1);
 }
 
+HFONT CreateFontIndirect(const LOGFONT *description) {
+  if (!description) {
+    ui_core_failure(UI_STATUS_INVALID_ARGUMENT, ERROR_INVALID_PARAMETER);
+    return NULL;
+  }
+  LOGFONT copy = *description;
+  copy.lfFaceName[LF_FACESIZE - 1] = '\0';
+  const BOOL bitmap = !lstrcmpi(copy.lfFaceName, "Terminal") ||
+                      !lstrcmpi(copy.lfFaceName, "Fixedsys");
+  const BOOL fixed = bitmap || (copy.lfPitchAndFamily & 3) == FIXED_PITCH ||
+                     (copy.lfPitchAndFamily & 0xF0) == FF_MODERN;
+  const UNDOS_FONT_DESCRIPTOR descriptor = {
+      .source = bitmap ? UNDOS_FONT_BUILTIN_BITMAP : UNDOS_FONT_SYSTEM_DEFAULT,
+      .fallback = UNDOS_GLYPH_FALLBACK_BITMAP,
+      .style = copy.lfWeight >= FW_SEMIBOLD ? UNDOS_TEXT_BOLD : UNDOS_TEXT_REGULAR,
+      .layout = fixed ? UNDOS_TEXT_UNIFORM_GRID : UNDOS_TEXT_PROPORTIONAL,
+      .repertoire = fixed ? UNDOS_TEXT_TERMINAL : UNDOS_TEXT_BASIC,
+      .generation = UNDOS_FONT_ANY_GENERATION};
+  UNDOS_FONT token;
+  uint32_t generation;
+  if (!UndosCreateFontIndirect(&descriptor, UNDOS_FONT_NO_BASIS, &token, &generation)) return NULL;
+  const uintptr_t handle = allocate(GDI_FONT, 0, 0, 0);
+  if (!handle) {
+    (void)ui_close_font_backend(token);
+    return NULL;
+  }
+  fonts[handle & 0xFFu] = (FontObject){.description = copy, .token = token};
+  return (HFONT)handle;
+}
+
+HFONT CreateFont(int height, int width, int escapement, int orientation, int weight,
+                 DWORD italic, DWORD underline, DWORD strikeOut, DWORD charSet,
+                 DWORD outPrecision, DWORD clipPrecision, DWORD quality,
+                 DWORD pitchAndFamily, LPCSTR faceName) {
+  LOGFONT font = {.lfHeight = height, .lfWidth = width, .lfEscapement = escapement,
+                  .lfOrientation = orientation, .lfWeight = weight,
+                  .lfItalic = italic != 0, .lfUnderline = underline != 0,
+                  .lfStrikeOut = strikeOut != 0, .lfCharSet = (BYTE)charSet,
+                  .lfOutPrecision = (BYTE)outPrecision, .lfClipPrecision = (BYTE)clipPrecision,
+                  .lfQuality = (BYTE)quality, .lfPitchAndFamily = (BYTE)pitchAndFamily};
+  if (faceName) (void)lstrcpyn(font.lfFaceName, faceName, LF_FACESIZE);
+  return CreateFontIndirect(&font);
+}
+
+int ui_gdi_get_font(uintptr_t handle, int size, void *buffer) {
+  const FontObject *font = created_font(handle);
+  if (!font) return -1;
+  if (!buffer) return (int)sizeof(LOGFONT);
+  if (size < (int)sizeof(LOGFONT)) {
+    ui_core_failure(UI_STATUS_INVALID_SIZE, ERROR_INSUFFICIENT_BUFFER);
+    return 0;
+  }
+  memcpy(buffer, &font->description, sizeof(LOGFONT));
+  return (int)sizeof(LOGFONT);
+}
+
+/* Makes the backend DC use the font. Reselecting a stock font brings back the
+   DC's own font; stock fonts otherwise leave the backend font alone. */
+static BOOL select_font(HDC dc, DCRecord *record, uintptr_t handle) {
+  const FontObject *font = created_font(handle);
+  UNDOS_FONT token;
+  if (font) token = font->token;
+  else if (created_font(record->font) && record->hasDefaultFont) token = record->defaultFont;
+  else return TRUE;
+  UNDOS_FONT previous;
+  BOOL hadPrevious;
+  if (!UndosSelectFont(dc, token, &previous, &hadPrevious)) return FALSE;
+  /* The previous font comes back as an alias that the caller owns. */
+  if (hadPrevious) (void)ui_close_private_font(previous);
+  return TRUE;
+}
+
 HGDIOBJ SelectObject(HDC dc, HGDIOBJ handle) {
   DCRecord *record = gdi_dc(dc);
   if (!record) return NULL;
@@ -185,6 +274,7 @@ HGDIOBJ SelectObject(HDC dc, HGDIOBJ handle) {
   if (!previous)
     previous = stock_handle(object.kind == GDI_PEN ? BLACK_PEN :
                             object.kind == GDI_BRUSH ? WHITE_BRUSH : SYSTEM_FONT);
+  if (object.kind == GDI_FONT && previous != value && !select_font(dc, record, value)) return NULL;
   *slot = value;
   return (HGDIOBJ)previous;
 }
@@ -206,6 +296,7 @@ BOOL DeleteObject(HGDIOBJ handle) {
     }
   }
   if (object.kind == GDI_PALETTE) palettes[object.width].used = FALSE;
+  if (object.kind == GDI_FONT) (void)ui_close_private_font(fonts[value & 0xFFu].token);
   objects[value & 0xFFu].kind = GDI_NONE;
   return TRUE;
 }
@@ -507,8 +598,17 @@ static BOOL draw_span(DCRecord *record, int x, int y, const char *text,
   if (!length) return TRUE;
   char buffer[UI_FONT_TEXT_BYTES];
   if (!copy_span(text, length, buffer)) return FALSE;
-  return backend_dc_colors(record) &&
-         backend_ok(ui_backend_draw_text(record->handle, x, y, buffer));
+  if (!backend_dc_colors(record) ||
+      !backend_ok(ui_backend_draw_text(record->handle, x, y, buffer))) return FALSE;
+  const FontObject *font = created_font(record->font);
+  if (!font || !font->description.lfUnderline) return TRUE;
+  LONG height, width;
+  UiTextMetrics metrics;
+  if (!line_height(record, &height, &metrics) || !measure_span(record, text, length, &width))
+    return FALSE;
+  LONG line = y + (LONG)metrics.baselineOffset + 1;
+  if (line >= y + height) line = y + height - 1;
+  return fill_with(record, record->textColor, x, line, x + width, line + 1);
 }
 
 BOOL TextOut(HDC dc, int x, int y, LPCSTR text, int count) {
@@ -587,6 +687,17 @@ BOOL GetTextMetrics(HDC dc, TEXTMETRIC *metrics) {
   metrics->tmDefaultChar = '?';
   metrics->tmBreakChar = ' ';
   metrics->tmPitchAndFamily = TMPF_FIXED_PITCH;
+  const FontObject *font = created_font(record->font);
+  if (font) {
+    const LOGFONT *description = &font->description;
+    if (description->lfWeight >= FW_SEMIBOLD) metrics->tmWeight = FW_BOLD;
+    metrics->tmUnderlined = description->lfUnderline;
+    metrics->tmCharSet = description->lfCharSet;
+    /* In Win32 TMPF_FIXED_PITCH is set for fonts that are not fixed. */
+    UNDOS_FONT_DESCRIPTOR actual;
+    if (UndosGetFontDescriptor(font->token, &actual) && actual.layout == UNDOS_TEXT_UNIFORM_GRID)
+      metrics->tmPitchAndFamily = FF_MODERN;
+  }
   return TRUE;
 }
 

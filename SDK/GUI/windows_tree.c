@@ -31,6 +31,14 @@ BOOL IsWindow(HWND window) {
   return record && record->alive && !record->recoveryOnly;
 }
 
+HWND FindWindow(LPCSTR className, LPCSTR title) {
+  uint32_t window = 0;
+  if ((className && !utf8_string(className, UI_CLASS_NAME_BYTES, NULL, FALSE)) ||
+      (title && !utf8_string(title, UI_TITLE_BYTES, NULL, TRUE)))
+    return NULL;
+  return backend_ok(ui_backend_find_window(className, title, &window)) ? (HWND)(uintptr_t)window : NULL;
+}
+
 BOOL IsChild(HWND parent, HWND window) {
   const uint32_t target = hwnd_value(parent);
   WindowRecord *record = window_by_handle(hwnd_value(window));

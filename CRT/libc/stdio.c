@@ -6,8 +6,10 @@
 #include <limits.h>
 #include <undoscrt/stdio.h>
 #include "backend.h"
+#include "lock.h"
 
 struct __undos_FILE {
+  UndosLock lock;
   bool active;
   bool readable;
   bool writable;
@@ -30,6 +32,21 @@ static FILE streams[FOPEN_MAX] = {
     {.active = true, .readable = false, .writable = true, .eof = false, .error = false, .started = false, .standard = 1, .handle = 0, .pushed = EOF, .mode = _IONBF, .used = 0, .capacity = BUFSIZ, .buffer = NULL, .storage = {0}},
     {.active = true, .readable = false, .writable = true, .eof = false, .error = false, .started = false, .standard = 2, .handle = 0, .pushed = EOF, .mode = _IONBF, .used = 0, .capacity = BUFSIZ, .buffer = NULL, .storage = {0}},
 };
+
+static UndosLock table_lock;
+
+// Holds the stream until the calling function returns.
+#define HOLD(stream) \
+  FILE *held __attribute__((cleanup(release), unused)) = acquire(stream)
+static FILE *acquire(FILE *stream) {
+  if (stream) undos_libc_lock(&stream->lock);
+  return stream;
+}
+static void release(FILE **stream) {
+  if (*stream) undos_libc_unlock(&(*stream)->lock);
+}
+void flockfile(FILE *stream) { (void)acquire(stream); }
+void funlockfile(FILE *stream) { release(&stream); }
 
 static int fail(FILE *stream, int error) {
   stream->error = true;
@@ -94,6 +111,7 @@ FILE *fopen(const char *path, const char *mode) {
   const bool readable = access == 'r' || update;
   const bool writable = access != 'r' || update;
   const bool create = access == 'w' || access == 'a';
+  undos_libc_lock(&table_lock);
   for (size_t i = 3; i < FOPEN_MAX; ++i) {
     if (streams[i].active) continue;
     HANDLE handle = 0;
@@ -113,10 +131,18 @@ FILE *fopen(const char *path, const char *mode) {
         error = undos_libc_seek(handle, 0, SEEK_SET, &end);
     }
     if (error && opened) (void)undos_libc_close(handle);
-    if (error) { errno = error; return NULL; }
-    streams[i] = (FILE) {.active = true, .readable = readable, .writable = writable, .eof = false, .error = false, .started = false, .append = access == 'a', .standard = -1, .handle = handle, .pushed = EOF, .mode = _IONBF, .used = 0, .capacity = BUFSIZ, .buffer = NULL, .storage = {0}};
+    if (error) {
+      undos_libc_unlock(&table_lock);
+      errno = error;
+      return NULL;
+    }
+    HOLD(&streams[i]);
+    const UndosLock lock = streams[i].lock;
+    streams[i] = (FILE) {.lock = lock, .active = true, .readable = readable, .writable = writable, .eof = false, .error = false, .started = false, .append = access == 'a', .standard = -1, .handle = handle, .pushed = EOF, .mode = _IONBF, .used = 0, .capacity = BUFSIZ, .buffer = NULL, .storage = {0}};
+    undos_libc_unlock(&table_lock);
     return &streams[i];
   }
+  undos_libc_unlock(&table_lock);
   errno = EMFILE;
   return NULL;
 }
@@ -127,6 +153,7 @@ int fflush(FILE *stream) {
       if (streams[i].active && streams[i].writable && fflush(&streams[i])) result = EOF;
     return result;
   }
+  HOLD(stream);
   if (!stream->active) { errno = EBADF; return EOF; }
   if (!stream->writable) { errno = ENOSYS; return EOF; }
   if (!stream->used) return 0;
@@ -140,6 +167,7 @@ int fflush(FILE *stream) {
   return 0;
 }
 int fclose(FILE *stream) {
+  HOLD(stream);
   if (!stream || !stream->active) { errno = EBADF; return EOF; }
   int result = stream->writable ? fflush(stream) : 0;
   if (stream->standard >= 0 &&
@@ -154,6 +182,7 @@ int fclose(FILE *stream) {
   return result;
 }
 int setvbuf(FILE *stream, char *buffer, int mode, size_t size) {
+  HOLD(stream);
   if (!stream || !stream->active) { errno = EBADF; return -1; }
   if (stream->started || (mode != _IONBF && mode != _IOLBF && mode != _IOFBF) ||
       (mode != _IONBF && !size)) { errno = EINVAL; return -1; }
@@ -170,6 +199,7 @@ int feof(FILE *stream) { return stream && stream->eof; }
 int ferror(FILE *stream) { return stream && stream->error; }
 void clearerr(FILE *stream) { if (stream) { stream->eof = false; stream->error = false; } }
 size_t fread(void *buffer, size_t size, size_t count, FILE *stream) {
+  HOLD(stream);
   if (!size || !count) return 0;
   if (!ready(stream, false)) return 0;
   if (!buffer || count > SIZE_MAX / size) { fail(stream, EINVAL); return 0; }
@@ -193,6 +223,7 @@ size_t fread(void *buffer, size_t size, size_t count, FILE *stream) {
   return done / size;
 }
 size_t fwrite(const void *buffer, size_t size, size_t count, FILE *stream) {
+  HOLD(stream);
   if (!size || !count) return 0;
   if (!ready(stream, true)) return 0;
   if (!buffer || count > SIZE_MAX / size) { fail(stream, EINVAL); return 0; }
@@ -216,6 +247,7 @@ int fgetc(FILE *stream) {
 int getc(FILE *stream) { return fgetc(stream); }
 int getchar(void) { return fgetc(stdin); }
 int ungetc(int ch, FILE *stream) {
+  HOLD(stream);
   if (!ready(stream, false)) return EOF;
   if (ch == EOF || stream->pushed != EOF) return EOF;
   stream->pushed = (unsigned char)ch;
@@ -223,6 +255,7 @@ int ungetc(int ch, FILE *stream) {
   return stream->pushed;
 }
 char *fgets(char *buffer, int size, FILE *stream) {
+  HOLD(stream);
   if (!buffer || size <= 0) { errno = EINVAL; return NULL; }
   if (!ready(stream, false)) return NULL;
   int done = 0;
@@ -245,15 +278,18 @@ int fputc(int ch, FILE *stream) {
 int putc(int ch, FILE *stream) { return fputc(ch, stream); }
 int putchar(int ch) { return fputc(ch, stdout); }
 int fputs(const char *text, FILE *stream) {
+  HOLD(stream);
   const size_t size = strlen(text);
   if (!ready(stream, true)) return EOF;
   return fwrite(text, 1, size, stream) == size ? 0 : EOF;
 }
 int puts(const char *text) {
+  HOLD(stdout);
   if (fputs(text, stdout) == EOF || fputc('\n', stdout) == EOF) return EOF;
   return 0;
 }
 int fseek(FILE *stream, long offset, int origin) {
+  HOLD(stream);
   if (!stream || !stream->active || stream->standard >= 0) {
     errno = EBADF;
     return -1;
@@ -280,6 +316,7 @@ int fseek(FILE *stream, long offset, int origin) {
   return 0;
 }
 long ftell(FILE *stream) {
+  HOLD(stream);
   if (!stream || !stream->active || stream->standard >= 0) {
     errno = EBADF;
     return -1;
@@ -295,8 +332,13 @@ long ftell(FILE *stream) {
   if (position > (uint64_t)LONG_MAX) return fail(stream, EOVERFLOW);
   return (long)position;
 }
+void rewind(FILE *stream) {
+  (void)fseek(stream, 0, SEEK_SET);
+  clearerr(stream);
+}
 void perror(const char *message) {
   const int saved = errno;
+  HOLD(stderr);
   if (message && *message) { fputs(message, stderr); fputs(": ", stderr); }
   fputs(strerror(saved), stderr);
   fputc('\n', stderr);

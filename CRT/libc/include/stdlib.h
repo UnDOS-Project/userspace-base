@@ -5,6 +5,10 @@
 
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
+#define RAND_MAX 32767
+
+typedef struct { int quot; int rem; } div_t;
+typedef struct { long quot; long rem; } ldiv_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +23,13 @@ int atoi(const char *text);
 long atol(const char *text);
 long strtol(const char *text, char **end, int base);
 unsigned long strtoul(const char *text, char **end, int base);
+div_t div(int numerator, int denominator);
+ldiv_t ldiv(long numerator, long denominator);
+int rand(void);
+void srand(unsigned seed);
+void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *));
 char *getenv(const char *name);
 int system(const char *command);
 #ifdef __cplusplus
